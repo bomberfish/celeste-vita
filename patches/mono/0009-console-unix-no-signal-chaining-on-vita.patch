@@ -1,0 +1,44 @@
+console-unix: do not chain terminal signal handlers on Vita
+
+struct sigaction has no sa_sigaction member in this newlib: the union that
+provides it is guarded by __rtems__, and for every other target the struct is
+just { sa_handler, sa_mask, sa_flags }. Mono's signal handlers are always the
+three-argument form (mono-signal-handler.h), so aliasing sa_sigaction onto
+sa_handler would be a type mismatch rather than a fix.
+
+Chaining to a previously installed SIGCONT/SIGWINCH handler is meaningless on a
+Vita anyway: there is no controlling terminal, no job control and no window to
+resize, and this code is already unreachable because tcgetattr() fails and the
+console setup bails out before installing anything. So the chain is compiled
+out rather than emulated.
+
+diff --git a/mono/metadata/console-unix.c b/mono/metadata/console-unix.c
+index cc9e543f..c92507f4 100644
+--- a/mono/metadata/console-unix.c
++++ b/mono/metadata/console-unix.c
+@@ -284,10 +284,12 @@ MONO_SIG_HANDLER_FUNC (static, sigcont_handler)
+ 		unused = write (STDOUT_FILENO, keypad_xmit_str, strlen (keypad_xmit_str));
+ 
+ 	// Call previous handler
++#ifndef HOST_VITA
+ 	if (save_sigcont.sa_sigaction != NULL &&
+ 	    save_sigcont.sa_sigaction != (void *)SIG_DFL &&
+ 	    save_sigcont.sa_sigaction != (void *)SIG_IGN)
+ 		(*save_sigcont.sa_sigaction) (MONO_SIG_HANDLER_PARAMS);
++#endif
+ }
+ 
+ MONO_SIG_HANDLER_FUNC (static, sigwinch_handler)
+@@ -297,10 +299,12 @@ MONO_SIG_HANDLER_FUNC (static, sigwinch_handler)
+ 		cols_and_lines = dims;
+ 	
+ 	// Call previous handler
++#ifndef HOST_VITA
+ 	if (save_sigwinch.sa_sigaction != NULL &&
+ 	    save_sigwinch.sa_sigaction != (void *)SIG_DFL &&
+ 	    save_sigwinch.sa_sigaction != (void *)SIG_IGN)
+ 		(*save_sigwinch.sa_sigaction) (MONO_SIG_HANDLER_PARAMS);
++#endif
+ }
+ 
+ /*

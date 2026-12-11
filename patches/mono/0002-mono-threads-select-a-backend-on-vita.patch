@@ -1,0 +1,54 @@
+Subject: mono-threads: select a threading backend on HOST_VITA
+
+mono/utils/mono-threads.h picks the threading backend from _POSIX_VERSION,
+HOST_WASM and HOST_WIN32, and ends the chain with
+
+    #error "no backend support for current platform"
+
+vitasdk's newlib does not define _POSIX_VERSION (verified: a translation unit
+containing `#include <unistd.h>` plus `#ifdef _POSIX_VERSION #error ... #endif`
+compiles cleanly for arm-vita-eabi). So on Vita none of the branches match and
+the tree does not build. Backend selection happens entirely in the
+preprocessor, from macros configure controls, so there is no way to do this
+from outside the tree.
+
+HOST_VITA maps to USE_POSIX_BACKEND rather than to a new backend of its own,
+because the MonoThreadInfo layout and the cooperative-suspend state machine in
+mono-threads-coop.c are written against it, and it is built on pthreads, which
+the Vita has. The part the Vita cannot support is the signal-based *preemptive*
+suspend; patch 0003 excludes that, and src/monovita/vita_thread.c supplies the
+entry points instead.
+
+diff --git a/mono/utils/mono-threads.h b/mono/utils/mono-threads.h
+index 335b2ea4..a3f3d4f6 100644
+--- a/mono/utils/mono-threads.h
++++ b/mono/utils/mono-threads.h
+@@ -116,6 +116,28 @@ and reduce the number of casts drastically.
+ 
+ #ifdef HOST_WASM
+ #define USE_WASM_BACKEND
++#elif defined (HOST_VITA)
++/*
++ * PlayStation Vita. vitasdk's newlib does not define _POSIX_VERSION, so
++ * without this branch the #error below fires and the tree does not build at
++ * all -- there is no way to select a backend from outside the tree.
++ *
++ * We select USE_POSIX_BACKEND rather than adding a new backend because the
++ * MonoThreadInfo layout and the whole cooperative-suspend state machine in
++ * mono-threads-coop.c were written against it, and pthreads (which the Vita
++ * has) is what it is built on.
++ *
++ * What the Vita does NOT have is signal delivery, so the *signal-based
++ * preemptive suspend* half of the posix backend cannot work. The bodies of
++ * mono_threads_suspend_* in mono-threads-posix.c and the whole of
++ * mono-threads-posix-signals.c are therefore excluded on HOST_VITA by the
++ * companion patch, and supplied instead by src/monovita/vita_thread.c. Those
++ * replacements abort with a clear message if they are ever reached, which
++ * under the FULL_COOP suspend policy they should not be
++ * (mono-threads-coop.c:583 -> MONO_THREADS_SUSPEND_FULL_COOP). Configure with
++ * --enable-cooperative-suspend; a preemptive build will not work here.
++ */
++#define USE_POSIX_BACKEND
+ #elif defined (_POSIX_VERSION)
+ #if defined (__MACH__) && !defined (USE_SIGNALS_ON_MACH)
+ #define USE_MACH_BACKEND

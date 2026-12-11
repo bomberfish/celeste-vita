@@ -1,0 +1,46 @@
+--- a/mono/mini/mini.c
++++ b/mono/mini/mini.c
+@@ -2103,11 +2103,14 @@
+ 		}
+ 		case MONO_PATCH_INFO_SWITCH: {
+ 			gpointer *table;
++			/* Reserve before taking the VM writer: allocation can take the domain lock. */
++			mono_codeman_disable_write ();
+ 			if (cfg->method->dynamic) {
+ 				table = (void **)mono_code_manager_reserve (cfg->dynamic_info->code_mp, sizeof (gpointer) * patch_info->data.table->table_size);
+ 			} else {
+ 				table = (void **)mono_domain_code_reserve (cfg->domain, sizeof (gpointer) * patch_info->data.table->table_size);
+ 			}
++			mono_codeman_enable_write ();
+ 
+ 			for (i = 0; i < patch_info->data.table->table_size; i++) {
+ 				/* Might be NULL if the switch is eliminated */
+@@ -2387,6 +2390,9 @@
+ 	}
+ #endif
+ 
++	/* Commit only changes allocator metadata and must not nest domain under VM. */
++	mono_codeman_disable_write ();
++
+ 	if (cfg->method->dynamic) {
+ 		if (mono_using_xdebug)
+ 			mono_domain_code_commit (code_domain, cfg->native_code, cfg->code_size, cfg->code_len);
+@@ -2395,8 +2401,6 @@
+ 	} else {
+ 		mono_domain_code_commit (code_domain, cfg->native_code, cfg->code_size, cfg->code_len);
+ 	}
+-
+-	mono_codeman_disable_write ();
+ 
+ 	MONO_PROFILER_RAISE (jit_code_buffer, (cfg->native_code, cfg->code_len, MONO_PROFILER_CODE_BUFFER_METHOD, cfg->method));
+ 	
+@@ -4444,3 +4448,9 @@
+ 	// apply parameters passed via -mattr
+ 	return (features | mono_cpu_features_enabled) & ~mono_cpu_features_disabled;
+ }
++
++#if defined(__vita__)
++/* The original-bank runtime requires the allocator/VM lock-order fix above. */
++__asm__(".global mono_vita_emission_lock_order_v1\n"
++        ".set mono_vita_emission_lock_order_v1, 1\n");
++#endif

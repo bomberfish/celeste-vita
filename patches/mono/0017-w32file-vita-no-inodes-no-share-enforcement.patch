@@ -1,0 +1,83 @@
+From: celeste-vita
+Subject: [PATCH] w32file: do not enforce file sharing when the platform has no inodes
+
+Mono emulates Windows file-sharing semantics, and its bookkeeping is a hash
+table keyed on (st_dev, st_ino). sceIo reports neither: stat() fills both with
+zero for every file on this platform, which the launcher verifies at startup and
+logs. Every file therefore hashes to the same entry, and the share rules get
+enforced *between unrelated files* -- holding any file open for reading makes
+opening any other file for writing fail with ERROR_SHARING_VIOLATION.
+
+Celeste's save is the case that found this. UserIO.Save writes the serialised
+data to Backups/, reopens it to verify, and File.Copy's it over Saves/: source
+open for read, destination opened for write. Every save failed, leaving 14KB of
+real data in Backups/ and a 0-byte file where the player's progress should be.
+
+With no way to tell files apart, the honest answer is not to pretend: skip the
+table and report every open as the first one. That gives up sharing emulation,
+which on a single-process console protects nothing -- and what was happening
+here was not protection, it was refusal of legitimate opens.
+
+Entries become standalone rather than table-owned, so file_share_release frees
+them itself; the table may never be created at all on this path.
+
+--- a/mono/metadata/w32file-unix.c
++++ b/mono/metadata/w32file-unix.c
+@@ -197,8 +197,16 @@
+ 	share_info->handle_refs -= 1;
+ 
+ 	if (share_info->handle_refs == 0) {
++#ifdef __vita__
++		/* Entries are standalone here rather than table-owned -- see the note in
++		 * file_share_get -- so nothing else will free them. The table may not
++		 * even exist, since that path never inserts. */
++		if (!file_share_table || !g_hash_table_remove (file_share_table, share_info))
++			g_free (share_info);
++#else
+ 		g_hash_table_remove (file_share_table, share_info);
+ 		// g_free (share_info);
++#endif
+ 	}
+ 
+ 	mono_coop_mutex_unlock (&file_share_mutex);
+@@ -240,6 +248,40 @@
+ 	 */
+ 	if (!file_share_table)
+ 		file_share_table = g_hash_table_new_full (file_share_hash, file_share_equal, NULL, g_free);
++
++#ifdef __vita__
++	/* sceIo reports no device or inode numbers: stat() fills both with zero for
++	 * every file on this platform (verified -- the launcher logs a stat of two
++	 * different files at startup and they come back identical). The table below
++	 * is keyed on exactly those two fields, so every file collides with every
++	 * other one, and Windows share semantics are then enforced *between
++	 * unrelated files*: holding one open for reading makes opening any second
++	 * file for writing fail with ERROR_SHARING_VIOLATION.
++	 *
++	 * Celeste's save does precisely that. UserIO.Save writes the data to
++	 * Backups/, reopens it to verify, and then File.Copy's it over Saves/ --
++	 * source open for read, destination opened for write -- so every save failed
++	 * and left a 0-byte file where the player's progress should be.
++	 *
++	 * With no way to identify a file, the honest thing is not to pretend: skip
++	 * the table and report every open as the first one. That gives up Windows
++	 * sharing emulation, which on a single-process console protects nothing --
++	 * and it is not emulation that was working here, it was emulation that was
++	 * refusing legitimate opens. */
++	*old_sharemode = new_sharemode;
++	*old_access = new_access;
++	{
++		FileShare *fresh = g_new0 (FileShare, 1);
++		fresh->device = device;
++		fresh->inode = inode;
++		fresh->sharemode = new_sharemode;
++		fresh->access = new_access;
++		fresh->handle_refs = 1;
++		*share_info = fresh;
++	}
++	mono_coop_mutex_unlock (&file_share_mutex);
++	return(FALSE);
++#endif
+ 
+ 	tmp.device = device;
+ 	tmp.inode = inode;

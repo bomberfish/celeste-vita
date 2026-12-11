@@ -1,0 +1,304 @@
+diff --git a/mono/metadata/w32file-unix.c b/mono/metadata/w32file-unix.c
+index 5430744f..74d28bb8 100644
+--- a/mono/metadata/w32file-unix.c
++++ b/mono/metadata/w32file-unix.c
+@@ -272,6 +272,83 @@ file_share_get (guint64 device, guint64 inode, guint32 new_sharemode, guint32 ne
+ 	return(exists);
+ }
+ 
++#ifdef __vita__
++/* Provided by the port, not by Mono: src/monovita/mono_boot.c. Declared here
++ * rather than via a header so this file keeps compiling in a plain Mono tree. */
++extern void monovita_logf (const char *fmt, ...);
++#endif
++
++#ifdef __vita__
++/* Undo a prepended base directory on an already-absolute Vita path.
++ *
++ * Vita paths are rooted at a device -- "ux0:/data/Celeste/x" -- and the managed
++ * BCL does not know that. System.IO.Path.IsPathRooted only accepts a leading '/'
++ * or a Windows drive letter, so Path.GetFullPath decides these are relative and
++ * prepends the current directory, producing paths like
++ * "app0:/app0:/ux0:/data/Celeste/errorLog.txt". Every open, stat and mkdir then
++ * fails with DirectoryNotFoundException.
++ *
++ * The native side of this was fixable properly (g_path_is_absolute now
++ * recognises device prefixes -- see patches/mono/0012), but mscorlib ships as a
++ * prebuilt binary copied verbatim from the official Mono package, so the managed
++ * half of the same misjudgement cannot be corrected at the source.
++ *
++ * Repairing it here instead, at the point where a path reaches the OS: if a
++ * device prefix appears anywhere other than the start, everything before the
++ * LAST one is a base directory that should never have been added. Rewriting
++ * rather than rejecting keeps this invisible to callers.
++ *
++ * Deliberately conservative -- a path that is already correct is returned
++ * untouched, and a path with no device prefix at all is left alone.
++ */
++static const gchar *
++vita_strip_prepended_root (const gchar *path)
++{
++	const gchar *scan, *last = NULL;
++
++	if (path == NULL || path[0] == '\0')
++		return path;
++
++	/* Find the last "<alnum>+:" that is not at position 0. */
++	for (scan = path; *scan; scan++) {
++		if (*scan != ':')
++			continue;
++		{
++			const gchar *start = scan;
++			while (start > path && g_ascii_isalnum (start[-1]))
++				start--;
++			if (start != scan && start != path)
++				last = start;
++		}
++	}
++
++	return last != NULL ? last : path;
++}
++/* Shift in place; do NOT move the pointer.
++ *
++ * Every caller here owns the string it converted and g_free()s it afterwards, so
++ * repointing the variable into the middle of the allocation makes that free() a
++ * free of an interior pointer -- heap corruption that shows up much later,
++ * somewhere unrelated, as a fault inside _free_r. (It did exactly that: the first
++ * version of this patch hung the game with the main thread stuck in free() called
++ * from mono_w32file_get_attributes.) Copying the tail down keeps the allocation
++ * base intact and the result identical. */
++static void
++vita_fixup_path_inplace (gchar *path)
++{
++	const gchar *fixed;
++
++	if (path == NULL)
++		return;
++	fixed = vita_strip_prepended_root (path);
++	if (fixed != path)
++		memmove (path, fixed, strlen (fixed) + 1);
++}
++#define VITA_FIXUP_PATH(p) vita_fixup_path_inplace (p)
++#else
++#define VITA_FIXUP_PATH(p) do { } while (0)
++#endif
++
+ static gint
+ _wapi_open (const gchar *pathname, gint flags, mode_t mode)
+ {
+@@ -1670,6 +1747,43 @@ console_write (FileHandle *filehandle, gpointer buffer, guint32 numbytes, guint3
+ 		return(FALSE);
+ 	}
+ 	
++#ifdef __vita__
++	/* Console writes go to the log, and always succeed.
++	 *
++	 * write(2) on the standard descriptors fails on this platform -- there is no
++	 * terminal behind them -- and reporting that failure up is not survivable:
++	 * FileStream turns it into IOException("Invalid handle"), Console.WriteLine
++	 * throws, and any thread that logs its progress dies. Celeste's asset loader
++	 * does exactly that, on a background thread, during startup.
++	 *
++	 * Discarding the bytes would be enough to keep the game alive, but this is
++	 * also the one place all managed console output converges (Mono's
++	 * System.Console uses MonoIO, not the corefx System.Native path), so it is
++	 * forwarded to the launcher's log instead. That is how the game's own
++	 * narration becomes visible on a device with no terminal. */
++	{
++		static char line[512];
++		static guint32 fill = 0;
++		const char *p = (const char *) buffer;
++		guint32 i;
++
++		for (i = 0; i < numbytes; i++) {
++			char c = p[i];
++			if (c == '\n' || fill == sizeof (line) - 1) {
++				line[fill] = '\0';
++				if (fill > 0)
++					monovita_logf ("game: %s", line);
++				fill = 0;
++			} else if (c != '\r') {
++				line[fill++] = c;
++			}
++		}
++	}
++	if (byteswritten != NULL)
++		*byteswritten = numbytes;
++	return TRUE;
++#endif
++
+ 	do {
+ 		MONO_ENTER_GC_SAFE;
+ 		ret = write(((MonoFDHandle*) filehandle)->fd, buffer, numbytes);
+@@ -1962,6 +2076,8 @@ mono_w32file_create(const gunichar2 *name, guint32 fileaccess, guint32 sharemode
+ 	}
+ 
+ 	filename = mono_unicode_to_external_checked (name, error);
++
++	VITA_FIXUP_PATH (filename);
+ 	if (filename == NULL) {
+ 		mono_trace (G_LOG_LEVEL_DEBUG, MONO_TRACE_IO_LAYER_FILE, "%s: unicode conversion returned NULL; %s", __func__, mono_error_get_message (error));
+ 
+@@ -2117,6 +2233,8 @@ gboolean mono_w32file_delete(const gunichar2 *name)
+ 	}
+ 
+ 	filename = mono_unicode_to_external_checked (name, error);
++
++	VITA_FIXUP_PATH (filename);
+ 	if(filename==NULL) {
+ 		mono_trace (G_LOG_LEVEL_DEBUG, MONO_TRACE_IO_LAYER_FILE, "%s: unicode conversion returned NULL; %s", __func__, mono_error_get_message (error));
+ 
+@@ -2193,6 +2311,8 @@ MoveFile (const gunichar2 *name, const gunichar2 *dest_name)
+ 	}
+ 
+ 	utf8_name = mono_unicode_to_external_checked (name, error);
++
++	VITA_FIXUP_PATH (utf8_name);
+ 	if (utf8_name == NULL) {
+ 		mono_trace (G_LOG_LEVEL_DEBUG, MONO_TRACE_IO_LAYER_FILE, "%s: unicode conversion returned NULL; %s", __func__, mono_error_get_message (error));
+ 		
+@@ -2210,6 +2330,8 @@ MoveFile (const gunichar2 *name, const gunichar2 *dest_name)
+ 	}
+ 
+ 	utf8_dest_name = mono_unicode_to_external_checked (dest_name, error);
++
++	VITA_FIXUP_PATH (utf8_dest_name);
+ 	if (utf8_dest_name == NULL) {
+ 		mono_trace (G_LOG_LEVEL_DEBUG, MONO_TRACE_IO_LAYER_FILE, "%s: unicode conversion returned NULL; %s", __func__, mono_error_get_message (error));
+ 
+@@ -2404,6 +2526,8 @@ CopyFile (const gunichar2 *name, const gunichar2 *dest_name, gboolean fail_if_ex
+ 	}
+ 	
+ 	utf8_src = mono_unicode_to_external_checked (name, error);
++	
++	VITA_FIXUP_PATH (utf8_src);
+ 	if (utf8_src == NULL) {
+ 		mono_trace (G_LOG_LEVEL_DEBUG, MONO_TRACE_IO_LAYER_FILE, "%s: unicode conversion of source returned NULL; %s",
+ 			   __func__, mono_error_get_message (error));
+@@ -2422,6 +2546,8 @@ CopyFile (const gunichar2 *name, const gunichar2 *dest_name, gboolean fail_if_ex
+ 	}
+ 	
+ 	utf8_dest = mono_unicode_to_external_checked (dest_name, error);
++	
++	VITA_FIXUP_PATH (utf8_dest);
+ 	if (utf8_dest == NULL) {
+ 		mono_trace (G_LOG_LEVEL_DEBUG, MONO_TRACE_IO_LAYER_FILE, "%s: unicode conversion of dest returned NULL; %s",
+ 			   __func__, mono_error_get_message (error));
+@@ -2605,6 +2731,8 @@ convert_arg_to_utf8 (const gunichar2 *arg, const gchar *arg_name)
+ 	}
+ 
+ 	utf8_ret = mono_unicode_to_external_checked (arg, error);
++
++	VITA_FIXUP_PATH (utf8_ret);
+ 	if (utf8_ret == NULL) {
+ 		mono_trace (G_LOG_LEVEL_DEBUG, MONO_TRACE_IO_LAYER_FILE, "%s: unicode conversion of %s returned NULL; %s",
+ 			   __func__, arg_name, mono_error_get_message (error));
+@@ -2686,6 +2814,21 @@ _wapi_stdhandle_create (gint fd, const gchar *name)
+ 
+ 	mono_trace (G_LOG_LEVEL_DEBUG, MONO_TRACE_IO_LAYER_FILE, "%s: creating standard handle type %s, fd %d", __func__, name, fd);
+ 
++#ifdef __vita__
++	/* No fcntl(F_GETFL) here, so the validity probe below cannot be used.
++	 *
++	 * newlib on the Vita does not implement it, so it fails for fd 0, 1 and 2
++	 * alike, this returns INVALID_HANDLE_VALUE, and the managed side turns that
++	 * into ArgumentException("handle") from System.Console's static constructor
++	 * -- which runs the moment anything calls Console.WriteLine. Celeste does,
++	 * in its Main.
++	 *
++	 * The three standard descriptors always exist for a process, so assume the
++	 * conventional access modes rather than asking. Writes to them are discarded
++	 * on this platform, which is fine: the port routes its own diagnostics
++	 * through a log file instead (see src/monovita/mono_boot.c). */
++	flags = (fd == STDIN_FILENO) ? O_RDONLY : O_WRONLY;
++#else
+ 	/* Check if fd is valid */
+ 	do {
+ 		flags = fcntl(fd, F_GETFL);
+@@ -2700,6 +2843,7 @@ _wapi_stdhandle_create (gint fd, const gchar *name)
+ 		mono_w32error_set_last (mono_w32error_unix_to_win32 (errno));
+ 		return INVALID_HANDLE_VALUE;
+ 	}
++#endif
+ 
+ 	filehandle = file_data_create (MONO_FDTYPE_CONSOLE, fd);
+ 	filehandle->filename = g_strdup(name);
+@@ -3222,6 +3366,8 @@ mono_w32file_find_first (const gunichar2 *pattern, WIN32_FIND_DATA *find_data)
+ 	}
+ 
+ 	utf8_pattern = mono_unicode_to_external_checked (pattern, error);
++
++	VITA_FIXUP_PATH (utf8_pattern);
+ 	if (utf8_pattern == NULL) {
+ 		mono_trace (G_LOG_LEVEL_DEBUG, MONO_TRACE_IO_LAYER_FILE, "%s: unicode conversion returned NULL; %s", __func__, mono_error_get_message (error));
+ 		
+@@ -3469,6 +3615,8 @@ mono_w32file_create_directory (const gunichar2 *name)
+ 	}
+ 	
+ 	utf8_name = mono_unicode_to_external_checked (name, error);
++	
++	VITA_FIXUP_PATH (utf8_name);
+ 	if (utf8_name == NULL) {
+ 		mono_trace (G_LOG_LEVEL_DEBUG, MONO_TRACE_IO_LAYER_FILE, "%s: unicode conversion returned NULL; %s", __func__, mono_error_get_message (error));
+ 	
+@@ -3504,6 +3652,8 @@ mono_w32file_remove_directory (const gunichar2 *name)
+ 	}
+ 
+ 	utf8_name = mono_unicode_to_external_checked (name, error);
++
++	VITA_FIXUP_PATH (utf8_name);
+ 	if (utf8_name == NULL) {
+ 		mono_trace (G_LOG_LEVEL_DEBUG, MONO_TRACE_IO_LAYER_FILE, "%s: unicode conversion returned NULL; %s", __func__, mono_error_get_message (error));
+ 		
+@@ -3541,6 +3691,8 @@ mono_w32file_get_attributes (const gunichar2 *name)
+ 	}
+ 	
+ 	utf8_name = mono_unicode_to_external_checked (name, error);
++	
++	VITA_FIXUP_PATH (utf8_name);
+ 	if (utf8_name == NULL) {
+ 		mono_trace (G_LOG_LEVEL_DEBUG, MONO_TRACE_IO_LAYER_FILE, "%s: unicode conversion returned NULL; %s", __func__, mono_error_get_message (error));
+ 
+@@ -3592,6 +3744,8 @@ mono_w32file_get_attributes_ex (const gunichar2 *name, MonoIOStat *stat)
+ 	}
+ 
+ 	utf8_name = mono_unicode_to_external_checked (name, error);
++
++	VITA_FIXUP_PATH (utf8_name);
+ 	if (utf8_name == NULL) {
+ 		mono_trace (G_LOG_LEVEL_DEBUG, MONO_TRACE_IO_LAYER_FILE, "%s: unicode conversion returned NULL; %s", __func__, mono_error_get_message (error));
+ 
+@@ -3672,6 +3826,8 @@ mono_w32file_set_attributes (const gunichar2 *name, guint32 attrs)
+ 	}
+ 
+ 	utf8_name = mono_unicode_to_external_checked (name, error);
++
++	VITA_FIXUP_PATH (utf8_name);
+ 	if (utf8_name == NULL) {
+ 		mono_trace (G_LOG_LEVEL_DEBUG, MONO_TRACE_IO_LAYER_FILE, "%s: unicode conversion returned NULL; %s", __func__, mono_error_get_message (error));
+ 
+@@ -3780,6 +3936,8 @@ mono_w32file_set_cwd (const gunichar2 *path)
+ 	}
+ 	
+ 	utf8_path = mono_unicode_to_external_checked (path, error);
++	
++	VITA_FIXUP_PATH (utf8_path);
+ 	if (utf8_path == NULL) {
+ 		mono_trace (G_LOG_LEVEL_DEBUG, MONO_TRACE_IO_LAYER_FILE, "%s: unicode conversion returned NULL; %s", __func__, mono_error_get_message (error));
+ 
+@@ -4404,6 +4562,7 @@ mono_w32file_get_disk_free_space (const gunichar2 *path_name, guint64 *free_byte
+ 	}
+ 	else {
+ 		utf8_path_name = mono_unicode_to_external_checked (path_name, error);
++		VITA_FIXUP_PATH (utf8_path_name);
+ 		if (utf8_path_name == NULL) {
+ 			mono_trace (G_LOG_LEVEL_DEBUG, MONO_TRACE_IO_LAYER_FILE, "%s: unicode conversion returned NULL; %s", __func__, mono_error_get_message (error));
+ 
+@@ -4751,6 +4910,7 @@ ves_icall_System_IO_DriveInfo_GetDriveType (const gunichar2 *root_path_name, gin
+ 	}
+ 	else {
+ 		utf8_root_path_name = mono_unicode_to_external_checked (root_path_name, error);
++		VITA_FIXUP_PATH (utf8_root_path_name);
+ 		if (utf8_root_path_name == NULL) {
+ 			mono_trace (G_LOG_LEVEL_DEBUG, MONO_TRACE_IO_LAYER_FILE, "%s: unicode conversion returned NULL; %s", __func__, mono_error_get_message (error));
+ 			return(DRIVE_NO_ROOT_DIR);

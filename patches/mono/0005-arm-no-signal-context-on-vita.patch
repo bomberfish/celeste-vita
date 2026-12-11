@@ -1,0 +1,100 @@
+Subject: arm: no signal context on HOST_VITA
+
+mono_sigctx_to_monoctx(), mono_monoctx_to_sigctx(), mono_arch_handle_exception()
+and mono_arch_ip_from_context() all translate between a POSIX ucontext_t and
+Mono's MonoContext so that a signal handler can inspect and redirect the
+interrupted thread.
+
+The PS Vita has no signal delivery, so none of them can ever be called. More
+concretely, they do not compile: arm_ucontext and the UCONTEXT_REG_* accessors
+are defined in mono/utils/mono-sigcontext.h only for platforms that have
+<ucontext.h>, which vitasdk does not ship. Without this the build stops at
+
+    mono/utils/mono-context.c:417:9: error: unknown type name 'arm_ucontext'
+
+which is the first compile error a correctly-configured Vita build hits.
+
+Each of the four already has a MONO_CROSS_COMPILE arm that calls
+g_assert_not_reached(). Rather than inventing a new code path, HOST_VITA is
+added to those existing guards. That keeps the change to four one-line
+conditions and, importantly, preserves a loud abort if the "unreachable"
+assumption ever turns out to be wrong, instead of silently returning a bogus
+context.
+diff --git a/mono/mini/exceptions-arm.c b/mono/mini/exceptions-arm.c
+index 44333241..f1ef0a7e 100644
+--- a/mono/mini/exceptions-arm.c
++++ b/mono/mini/exceptions-arm.c
+@@ -595,7 +595,12 @@ get_handle_signal_exception_addr (void)
+ gboolean
+ mono_arch_handle_exception (void *ctx, gpointer obj)
+ {
+-#if defined(MONO_CROSS_COMPILE)
++/*
++ * HOST_VITA: no signal delivery, therefore no signal context. See the note in
++ * mono/utils/mono-context.c -- arm_ucontext and UCONTEXT_REG_* are undefined on
++ * this platform and these paths are unreachable.
++ */
++#if defined(MONO_CROSS_COMPILE) || defined(HOST_VITA)
+ 	g_assert_not_reached ();
+ #elif defined(MONO_ARCH_USE_SIGACTION)
+ 	arm_ucontext *sigctx = (arm_ucontext*)ctx;
+@@ -645,7 +650,12 @@ mono_arch_handle_exception (void *ctx, gpointer obj)
+ gpointer
+ mono_arch_ip_from_context (void *sigctx)
+ {
+-#ifdef MONO_CROSS_COMPILE
++/*
++ * HOST_VITA: no signal delivery, therefore no signal context. See the note in
++ * mono/utils/mono-context.c -- arm_ucontext and UCONTEXT_REG_* are undefined on
++ * this platform and these paths are unreachable.
++ */
++#if defined(MONO_CROSS_COMPILE) || defined(HOST_VITA)
+ 	g_assert_not_reached ();
+ #else
+ 	arm_ucontext *my_uc = (arm_ucontext*)sigctx;
+diff --git a/mono/utils/mono-context.c b/mono/utils/mono-context.c
+index 59af9256..1b4e4869 100644
+--- a/mono/utils/mono-context.c
++++ b/mono/utils/mono-context.c
+@@ -402,7 +402,19 @@ mono_monoctx_to_sigctx (MonoContext *mctx, void *ctx)
+ void
+ mono_sigctx_to_monoctx (void *sigctx, MonoContext *mctx)
+ {
+-#ifdef MONO_CROSS_COMPILE
++/*
++ * HOST_VITA: these two functions translate between a POSIX ucontext_t and
++ * Mono's MonoContext, for use inside a signal handler. The PS Vita has no
++ * signal delivery at all, so there is never a sigctx to translate and neither
++ * function can be reached -- arm_ucontext and the UCONTEXT_REG_* accessors do
++ * not even exist, because mono/utils/mono-sigcontext.h defines them only for
++ * platforms with <ucontext.h>.
++ *
++ * Reusing the existing MONO_CROSS_COMPILE arm (which already asserts) keeps
++ * this to a guard change and preserves the loud failure if the assumption is
++ * ever wrong.
++ */
++#if defined(MONO_CROSS_COMPILE) || defined(HOST_VITA)
+ 	g_assert_not_reached ();
+ #elif defined(HOST_WIN32)
+ 	CONTEXT *context = (CONTEXT*)sigctx;
+@@ -429,7 +441,19 @@ mono_sigctx_to_monoctx (void *sigctx, MonoContext *mctx)
+ void
+ mono_monoctx_to_sigctx (MonoContext *mctx, void *ctx)
+ {
+-#ifdef MONO_CROSS_COMPILE
++/*
++ * HOST_VITA: these two functions translate between a POSIX ucontext_t and
++ * Mono's MonoContext, for use inside a signal handler. The PS Vita has no
++ * signal delivery at all, so there is never a sigctx to translate and neither
++ * function can be reached -- arm_ucontext and the UCONTEXT_REG_* accessors do
++ * not even exist, because mono/utils/mono-sigcontext.h defines them only for
++ * platforms with <ucontext.h>.
++ *
++ * Reusing the existing MONO_CROSS_COMPILE arm (which already asserts) keeps
++ * this to a guard change and preserves the loud failure if the assumption is
++ * ever wrong.
++ */
++#if defined(MONO_CROSS_COMPILE) || defined(HOST_VITA)
+ 	g_assert_not_reached ();
+ #elif defined(HOST_WIN32)
+ 	CONTEXT *context = (CONTEXT*)ctx;

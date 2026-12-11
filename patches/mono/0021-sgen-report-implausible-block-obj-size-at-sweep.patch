@@ -1,0 +1,87 @@
+diff --git a/mono/sgen/sgen-marksweep.c b/mono/sgen/sgen-marksweep.c
+index 4a372ce8..cb42541e 100644
+--- a/mono/sgen/sgen-marksweep.c
++++ b/mono/sgen/sgen-marksweep.c
+@@ -1432,6 +1432,38 @@ sweep_block_for_size (MSBlockInfo *block, int count, int obj_size)
+ 		int word, bit;
+ 
+ 		MS_CALC_MARK_BIT (word, bit, obj);
++#ifdef __vita__
++		/* Which of the two accesses below is out of range?
++		 *
++		 * The header is known good (patches/mono/0021 reports nothing), so obj_size
++		 * and count are sane, yet this loop still faults on hardware. Only two things
++		 * here touch memory: MS_MARK_BIT indexes block->mark_words [word], which is
++		 * in-band, and MS_OBJ_ALLOCED dereferences *(void**) obj, which is the one
++		 * pointer in the loop built by arithmetic rather than taken from the block.
++		 *
++		 * Checking both before they are used names the culprit instead of inferring
++		 * it from a register dump. Bounded and silent when healthy, like 0021. */
++		{
++			extern void monovita_logf (const char *fmt, ...);
++			static unsigned int reported;
++			char *base = MS_BLOCK_FOR_BLOCK_INFO (block);
++			int word_ok = (word >= 0 && word < (int) MS_NUM_MARK_WORDS);
++			int obj_ok  = ((char *) obj >= base &&
++			               (char *) obj + obj_size <= base + ms_block_size);
++
++			if ((!word_ok || !obj_ok) && reported < 8) {
++				reported += 1;
++				monovita_logf ("monovita: sgen sweep walk: block=%p base=%p "
++				               "obj=%p idx=%d/%d obj_size=%d | word=%d/%d %s | "
++				               "obj in block: %s",
++				               (void *) block, (void *) base, (void *) obj,
++				               obj_index, count, obj_size,
++				               word, (int) MS_NUM_MARK_WORDS,
++				               word_ok ? "ok" : "OUT OF RANGE",
++				               obj_ok ? "yes" : "NO -- past the end");
++			}
++		}
++#endif
+ 		if (MS_MARK_BIT (block, word, bit)) {
+ 			SGEN_ASSERT (9, MS_OBJ_ALLOCED (obj, block), "object %p not allocated", obj);
+ 		} else {
+@@ -1504,6 +1536,43 @@ sweep_block (MSBlockInfo *block)
+ 
+ 	SGEN_ASSERT (6, block->state == BLOCK_STATE_SWEEPING, "How did we get here without setting state to sweeping?");
+ 
++#ifdef __vita__
++	/* Name the corruption at the point of use.
++	 *
++	 * This port faults reproducibly just below, inside sweep_block_for_size, and the
++	 * mechanism is visible right here: count is MS_BLOCK_FREE / block->obj_size, so a
++	 * garbage obj_size makes count enormous and the sweep walks far past the block
++	 * into out-of-range mark words. The fault is the symptom; obj_size is the cause,
++	 * and nothing has ever printed it.
++	 *
++	 * It also matters that this runs with ZERO collections completed: sweep_block is
++	 * called lazily from the allocator, so the block being swept has never been
++	 * collected and holds whatever its setup left. Logging obj_size and size_index
++	 * here, against the block's own address, says whether the header was ever written
++	 * correctly -- which is the question, and it is one comparison away from
++	 * ms_alloc_block.
++	 *
++	 * Bounded: only implausible values are reported, and only the first few, so a
++	 * healthy run is silent and a broken one does not flood the log. */
++	{
++		extern void monovita_logf (const char *fmt, ...);
++		static unsigned int reported;
++		int osz = block->obj_size;
++
++		if ((osz <= 0 || osz > (int) MS_BLOCK_FREE || (osz & (SGEN_ALLOC_ALIGN - 1)))
++		    && reported < 8) {
++			reported += 1;
++			monovita_logf ("monovita: sgen sweep: block %p has implausible "
++			               "obj_size=%d (size_index=%d, state=%d, MS_BLOCK_FREE=%d)"
++			               " -- count would be %d; the sweep below would walk past "
++			               "the block", (void *) block, osz,
++			               (int) block->obj_size_index, (int) block->state,
++			               (int) MS_BLOCK_FREE,
++			               osz > 0 ? (int) (MS_BLOCK_FREE / osz) : -1);
++		}
++	}
++#endif
++
+ 	count = MS_BLOCK_FREE / block->obj_size;
+ 
+ 	block->free_list = NULL;

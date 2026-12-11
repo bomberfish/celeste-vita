@@ -1,0 +1,27 @@
+diff --git a/mono/mini/aot-compiler.c b/mono/mini/aot-compiler.c
+index aef153d5..ed5b6043 100644
+--- a/mono/mini/aot-compiler.c
++++ b/mono/mini/aot-compiler.c
+@@ -14283,8 +14283,20 @@ mono_compile_deferred_assemblies (guint32 opts, const char *aot_options, gpointe
+ gboolean
+ mono_aot_direct_icalls_enabled_for_method (MonoCompile *cfg, MonoMethod *method)
+ {
+-	g_assert_not_reached ();
+-	return 0;
++	/* Not reached is the wrong answer here.
++	 *
++	 * Unlike its neighbours, this one is called on the ordinary JIT path:
++	 * direct_icalls_enabled() in method-to-ir.c asks it about every method it
++	 * compiles, without first checking cfg->compile_aot. So in a build
++	 * configured with --enable-minimal=aot, g_assert_not_reached() fires as soon
++	 * as the JIT compiles anything, which presents as a fatal assertion during
++	 * startup with no obvious connection to AOT.
++	 *
++	 * The honest answer with no AOT compiler in the build is FALSE: AOT direct
++	 * icalls are not enabled, because AOT is not there. Compare
++	 * mono_aot_can_enter_interp just below, which already returns FALSE for the
++	 * same reason (and whose caller does check compile_aot). */
++	return FALSE;
+ }
+ 
+ gboolean

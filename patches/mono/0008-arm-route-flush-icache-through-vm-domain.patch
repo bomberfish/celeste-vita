@@ -1,0 +1,49 @@
+Route mono_arch_flush_icache through the Vita's VM-domain sync
+
+On arm-vita-eabi, mono_arch_flush_icache() falls through to
+__builtin___clear_cache(), and GCC 15 compiles that to nothing:
+
+    $ echo 'void f(char*a,char*b){__builtin___clear_cache(a,b);}' > cc.c
+    $ arm-vita-eabi-gcc -O2 -c -march=armv7-a -mtune=cortex-a9 cc.c
+    $ arm-vita-eabi-objdump -d cc.o
+    00000000 <f>:
+       0:   4770    bx      lr
+
+The Cortex-A9's instruction cache is not coherent with the data cache, so
+after the JIT writes code the CPU can execute whatever stale bytes were in
+that I-cache line. Nothing reports it; the symptom is nondeterministic
+crashes at plausible-looking addresses.
+
+sceKernelSyncVMDomain() is the kernel's D-cache-clean plus I-cache-invalidate
+for a VM-domain block, so route the flush to the code manager, which owns
+those blocks and can map an address back to its SceUID.
+
+diff --git a/mono/mini/mini-arm.c b/mono/mini/mini-arm.c
+index 678b4a2f..085ac9cc 100644
+--- a/mono/mini/mini-arm.c
++++ b/mono/mini/mini-arm.c
+@@ -1066,12 +1066,24 @@ mono_arch_regalloc_cost (MonoCompile *cfg, MonoMethodVar *vmv)
+ 
+ #endif /* #ifndef DISABLE_JIT */
+ 
++#ifdef HOST_VITA
++/* Implemented in src/monovita/vita_codeman.c. Declared here rather than
++ * through its header so this patch does not add an include path to Mono's
++ * build. */
++void vita_codeman_flush_icache (void *ptr, size_t size);
++#endif
++
+ void
+ mono_arch_flush_icache (guint8 *code, gint size)
+ {
+ #if defined(MONO_CROSS_COMPILE)
+ #elif __APPLE__
+ 	sys_icache_invalidate (code, size);
++#elif defined(HOST_VITA)
++	/* __builtin___clear_cache() compiles to a bare "bx lr" for arm-vita-eabi,
++	 * and the Cortex-A9 I-cache is not coherent with the D-cache, so without
++	 * this the JIT executes stale cache lines and nothing reports it. */
++	vita_codeman_flush_icache ((void *) code, (size_t) size);
+ #else
+     __builtin___clear_cache ((char*)code, (char*)code + size);
+ #endif

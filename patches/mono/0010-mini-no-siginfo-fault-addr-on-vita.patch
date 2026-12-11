@@ -1,0 +1,71 @@
+mini-runtime: no siginfo fault address on Vita
+
+newlib's siginfo_t is { si_signo, si_code, si_value } -- there is no si_addr, and
+HAVE_SIG_INFO cannot just be turned off because the alternative branch in
+mono_sigsegv_signal_handler is an #error.
+
+Reporting no fault address is correct rather than merely expedient: the Vita
+kernel does not deliver SIGSEGV to user code, so these handlers never execute,
+and the AOT pagefault path that consumes the address is unused by a JIT-only
+build. Introduces one accessor macro so the platform difference is stated once
+instead of at each use.
+
+diff --git a/mono/mini/mini-runtime.c b/mono/mini/mini-runtime.c
+index d982e51a..e758c288 100644
+--- a/mono/mini/mini-runtime.c
++++ b/mono/mini/mini-runtime.c
+@@ -3223,6 +3223,18 @@ mono_jit_runtime_invoke (MonoMethod *method, void *obj, void **params, MonoObjec
+ 	return result;
+ }
+ 
++/* newlib's siginfo_t carries only si_signo/si_code/si_value -- si_addr is absent,
++ * and HAVE_SIG_INFO cannot simply be switched off because the #else below is an
++ * #error. Reporting no fault address is correct here rather than merely
++ * convenient: the Vita kernel does not deliver SIGSEGV to user code, so these
++ * handlers never run, and the AOT pagefault path they feed is unused by a
++ * JIT-only build. */
++#ifdef HOST_VITA
++#define MONO_SIGINFO_FAULT_ADDR(info) ((gpointer) NULL)
++#else
++#define MONO_SIGINFO_FAULT_ADDR(info) ((info)->si_addr)
++#endif
++
+ MONO_SIG_HANDLER_FUNC (, mono_sigfpe_signal_handler)
+ {
+ 	MonoException *exc = NULL;
+@@ -3351,9 +3363,9 @@ MONO_SIG_HANDLER_FUNC (, mono_sigsegv_signal_handler)
+ 
+ #if defined(HAVE_SIG_INFO)
+ #if !defined(HOST_WIN32)
+-	fault_addr = info->si_addr;
+-	if (mono_aot_is_pagefault (info->si_addr)) {
+-		mono_aot_handle_pagefault (info->si_addr);
++	fault_addr = MONO_SIGINFO_FAULT_ADDR (info);
++	if (mono_aot_is_pagefault (MONO_SIGINFO_FAULT_ADDR (info))) {
++		mono_aot_handle_pagefault (MONO_SIGINFO_FAULT_ADDR (info));
+ 		return;
+ 	}
+ 	int signo = info->si_signo;
+@@ -3378,11 +3390,11 @@ MONO_SIG_HANDLER_FUNC (, mono_sigsegv_signal_handler)
+ 		ji = mono_jit_info_table_find_internal (domain, mono_arch_ip_from_context (ctx), TRUE, TRUE);
+ 
+ #ifdef MONO_ARCH_SIGSEGV_ON_ALTSTACK
+-	if (mono_handle_soft_stack_ovf (jit_tls, ji, ctx, info, (guint8*)info->si_addr))
++	if (mono_handle_soft_stack_ovf (jit_tls, ji, ctx, info, (guint8*)MONO_SIGINFO_FAULT_ADDR (info)))
+ 		return;
+ 
+ 	/* info->si_addr seems to be NULL on some kernels when handling stack overflows */
+-	fault_addr = info->si_addr;
++	fault_addr = MONO_SIGINFO_FAULT_ADDR (info);
+ 	if (fault_addr == NULL) {
+ 		fault_addr = MONO_CONTEXT_GET_SP (&mctx);
+ 	}
+@@ -3450,7 +3462,7 @@ MONO_SIG_HANDLER_FUNC (, mono_sigsegv_signal_handler)
+ #ifdef HOST_WIN32
+ 	gpointer const debug_fault_addr = (gpointer)MONO_SIG_HANDLER_GET_INFO () ->ep->ExceptionRecord->ExceptionInformation [1];
+ #elif defined (HAVE_SIG_INFO)
+-	gpointer const debug_fault_addr = MONO_SIG_HANDLER_GET_INFO ()->si_addr;
++	gpointer const debug_fault_addr = MONO_SIGINFO_FAULT_ADDR (MONO_SIG_HANDLER_GET_INFO ());
+ #else
+ #error No extra parameter is passed, not even 0, to avoid any confusion.
+ #endif

@@ -1,0 +1,23 @@
+--- a/FAGDec/src/kplugin/kentente.c
++++ b/FAGDec/src/kplugin/kentente.c
+@@ -268,13 +268,15 @@
+ 	return res;
+ }
+ 
++int module_get_import_func(SceUID pid, const char *modname, uint32_t libnid, uint32_t funcnid, uintptr_t *func);
++
+ void _start() __attribute__ ((weak, alias ("module_start")));
+ int module_start(SceSize argc, const void *args) {
+-	module_get_export_func(KERNEL_PID, "SceSblAuthMgr", 0x7ABF5135, 0xA9CD2A09, (uintptr_t*)&sceSblAuthMgrSmStartForKernel);
+-	module_get_export_func(KERNEL_PID, "SceSblAuthMgr", 0x7ABF5135, 0xF3411881, (uintptr_t*)&sceSblAuthMgrAuthHeaderForKernel);
+-	module_get_export_func(KERNEL_PID, "SceSblAuthMgr", 0x7ABF5135, 0x026ACBAD, (uintptr_t*)&sceSblAuthMgrSmFinalizeForKernel);
+-	module_get_export_func(KERNEL_PID, "SceSblAuthMgr", 0x7ABF5135, 0x89CCDA2C, (uintptr_t*)&sceSblAuthMgrLoadSelfSegmentForKernel);
+-	module_get_export_func(KERNEL_PID, "SceSblAuthMgr", 0x7ABF5135, 0xBC422443, (uintptr_t*)&sceSblAuthMgrLoadSelfBlockForKernel);
++	module_get_import_func(KERNEL_PID, "SceKernelModulemgr", 0x7ABF5135, 0xA9CD2A09, (uintptr_t*)&sceSblAuthMgrSmStartForKernel);
++	module_get_import_func(KERNEL_PID, "SceKernelModulemgr", 0x7ABF5135, 0xF3411881, (uintptr_t*)&sceSblAuthMgrAuthHeaderForKernel);
++	module_get_import_func(KERNEL_PID, "SceKernelModulemgr", 0x7ABF5135, 0x026ACBAD, (uintptr_t*)&sceSblAuthMgrSmFinalizeForKernel);
++	module_get_import_func(KERNEL_PID, "SceKernelModulemgr", 0x7ABF5135, 0x89CCDA2C, (uintptr_t*)&sceSblAuthMgrLoadSelfSegmentForKernel);
++	module_get_import_func(KERNEL_PID, "SceKernelModulemgr", 0x7ABF5135, 0xBC422443, (uintptr_t*)&sceSblAuthMgrLoadSelfBlockForKernel);
+ 	
+ 	if (module_get_export_func(KERNEL_PID, "SceSysmem", 0x63A519E5, 0xC0A4D2F3, (uintptr_t*)&sceSysmemMallocForKernel) < 0)
+ 		module_get_export_func(KERNEL_PID, "SceSysmem", TAI_ANY_LIBRARY, 0x85571907, (uintptr_t*)&sceSysmemMallocForKernel);

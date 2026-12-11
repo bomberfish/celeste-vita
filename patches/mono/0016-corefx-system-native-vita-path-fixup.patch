@@ -1,0 +1,160 @@
+diff --git a/src/Native/Unix/System.Native/pal_io.c b/src/Native/Unix/System.Native/pal_io.c
+index de4364f4..722bb090 100644
+--- a/src/Native/Unix/System.Native/pal_io.c
++++ b/src/Native/Unix/System.Native/pal_io.c
+@@ -176,8 +176,59 @@ static void ConvertFileStatus(const struct stat_* src, struct FileStatus* dst)
+ 
+ // CoreCLR expects the "2" suffixes on these: they should be cleaned up in our
+ // next coordinated System.Native changes
++
++/* Undo a base directory prepended to an already-absolute Vita path.
++ *
++ * Vita paths are rooted at a device ("ux0:/data/Celeste/x"), and the managed BCL
++ * does not know that: System.IO.Path.IsPathRooted accepts only a leading '/' or a
++ * Windows drive letter, so Path.GetFullPath treats these as relative and prepends
++ * the current directory. What arrives here is
++ * "app0:/app0:/ux0:/data/Celeste/errorLog.txt", and every stat and open on it
++ * fails with DirectoryNotFoundException.
++ *
++ * The native half of the same misjudgement was fixed properly -- eglib's
++ * g_path_is_absolute now understands device prefixes (patches/mono/0012), and
++ * Mono's own file layer strips these too (0015). Neither reaches this path:
++ * mscorlib's System.IO.FileSystem goes through System.Native, and mscorlib ships
++ * as a prebuilt binary copied verbatim from the official Mono package, so the
++ * managed side cannot be corrected at the source.
++ *
++ * So it is repaired at the boundary: if a device prefix appears anywhere other
++ * than the start, everything before the LAST one was never meant to be there.
++ * Conservative by construction -- a correct path, or one with no device prefix at
++ * all, is returned untouched.
++ */
++static const char* vita_fix_path(const char* path)
++{
++    const char* scan;
++    const char* last = NULL;
++
++    if (path == NULL || path[0] == '\0')
++        return path;
++
++    for (scan = path; *scan != '\0'; scan++)
++    {
++        if (*scan != ':')
++            continue;
++        {
++            const char* start = scan;
++            while (start > path &&
++                   ((start[-1] >= 'a' && start[-1] <= 'z') ||
++                    (start[-1] >= 'A' && start[-1] <= 'Z') ||
++                    (start[-1] >= '0' && start[-1] <= '9')))
++                start--;
++            if (start != scan && start != path)
++                last = start;
++        }
++    }
++
++    return last != NULL ? last : path;
++}
++
++
+ int32_t SystemNative_Stat2(const char* path, struct FileStatus* output)
+ {
++    path = vita_fix_path(path);
+     struct stat_ result;
+     int ret;
+     while ((ret = stat_(path, &result)) < 0 && errno == EINTR);
+@@ -206,6 +257,7 @@ int32_t SystemNative_FStat2(intptr_t fd, struct FileStatus* output)
+ 
+ int32_t SystemNative_LStat2(const char* path, struct FileStatus* output)
+ {
++    path = vita_fix_path(path);
+     struct stat_ result;
+     int ret = lstat_(path, &result);
+ 
+@@ -261,6 +313,7 @@ static int32_t ConvertOpenFlags(int32_t flags)
+ 
+ intptr_t SystemNative_Open(const char* path, int32_t flags, int32_t mode)
+ {
++    path = vita_fix_path(path);
+ // these two ifdefs are for platforms where we dont have the open version of CLOEXEC and thus
+ // must simulate it by doing a fcntl with the SETFFD version after the open instead
+ #if !HAVE_O_CLOEXEC
+@@ -304,6 +357,7 @@ intptr_t SystemNative_Dup(intptr_t oldfd)
+ 
+ int32_t SystemNative_Unlink(const char* path)
+ {
++    path = vita_fix_path(path);
+     int32_t result;
+     while ((result = unlink(path)) < 0 && errno == EINTR);
+     return result;
+@@ -467,6 +521,7 @@ int32_t SystemNative_ReadDirR(DIR* dir, uint8_t* buffer, int32_t bufferSize, str
+ 
+ DIR* SystemNative_OpenDir(const char* path)
+ {
++    path = vita_fix_path(path);
+     return opendir(path);
+ }
+ 
+@@ -591,6 +646,7 @@ int32_t SystemNative_FcntlSetIsNonBlocking(intptr_t fd, int32_t isNonBlocking)
+ 
+ int32_t SystemNative_MkDir(const char* path, int32_t mode)
+ {
++    path = vita_fix_path(path);
+     int32_t result;
+     while ((result = mkdir(path, (mode_t)mode)) < 0 && errno == EINTR);
+     return result;
+@@ -598,6 +654,7 @@ int32_t SystemNative_MkDir(const char* path, int32_t mode)
+ 
+ int32_t SystemNative_ChMod(const char* path, int32_t mode)
+ {
++    path = vita_fix_path(path);
+     int32_t result;
+     while ((result = chmod(path, (mode_t)mode)) < 0 && errno == EINTR);
+     return result;
+@@ -633,6 +690,7 @@ int32_t SystemNative_ChDir(const char* path)
+ 
+ int32_t SystemNative_Access(const char* path, int32_t mode)
+ {
++    path = vita_fix_path(path);
+     return access(path, mode);
+ }
+ 
+@@ -659,6 +717,7 @@ int64_t SystemNative_LSeek(intptr_t fd, int64_t offset, int32_t whence)
+ 
+ int32_t SystemNative_Link(const char* source, const char* linkTarget)
+ {
++    source = vita_fix_path(source);
+     int32_t result;
+     while ((result = link(source, linkTarget)) < 0 && errno == EINTR);
+     return result;
+@@ -1141,6 +1200,7 @@ int32_t SystemNative_Read(intptr_t fd, void* buffer, int32_t bufferSize)
+ 
+ int32_t SystemNative_ReadLink(const char* path, char* buffer, int32_t bufferSize)
+ {
++    path = vita_fix_path(path);
+     assert(buffer != NULL || bufferSize == 0);
+     assert(bufferSize >= 0);
+ 
+@@ -1158,6 +1218,7 @@ int32_t SystemNative_ReadLink(const char* path, char* buffer, int32_t bufferSize
+ 
+ int32_t SystemNative_Rename(const char* oldPath, const char* newPath)
+ {
++    oldPath = vita_fix_path(oldPath);
+     int32_t result;
+     while ((result = rename(oldPath, newPath)) < 0 && errno == EINTR);
+     return result;
+@@ -1165,6 +1226,7 @@ int32_t SystemNative_Rename(const char* oldPath, const char* newPath)
+ 
+ int32_t SystemNative_RmDir(const char* path)
+ {
++    path = vita_fix_path(path);
+     int32_t result;
+     while ((result = rmdir(path)) < 0 && errno == EINTR);
+     return result;
+@@ -1438,6 +1500,7 @@ int32_t SystemNative_GetPeerID(intptr_t socket, uid_t* euid)
+ 
+ char* SystemNative_RealPath(const char* path)
+ {
++    path = vita_fix_path(path);
+     assert(path != NULL);
+     return realpath(path, NULL);
+ }

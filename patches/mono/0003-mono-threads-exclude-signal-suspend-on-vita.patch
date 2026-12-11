@@ -1,0 +1,66 @@
+Subject: mono-threads: exclude signal-based preemptive suspend on HOST_VITA
+
+Selecting USE_POSIX_BACKEND (patch 0002) also selects the signal-based
+preemptive suspend implementation: the `#if defined(USE_POSIX_BACKEND)` block
+at the end of mono-threads-posix.c, and the whole of
+mono-threads-posix-signals.c.
+
+Neither can work on this platform. They need pthread_kill delivery and
+sigaction, which the Vita does not provide, and the posix block additionally
+calls mono_threads_pthread_kill(), which is defined *inside* the
+`#if defined(_POSIX_VERSION)` region of the same file and is therefore not
+compiled here at all -- so this is a link failure, not merely dead code.
+
+Both regions are excluded on HOST_VITA, and src/monovita/vita_thread.c
+supplies the mono_threads_suspend_* entry points that other translation units
+reference. Those replacements abort with a diagnostic naming the function
+rather than returning a fake success, because under the FULL_COOP suspend
+policy this port requires (--enable-cooperative-suspend, giving
+MONO_THREADS_SUSPEND_FULL_COOP at mono-threads-coop.c:583) they must never be
+reached. If one of them ever fires, that is a real finding and it should be
+loud.
+
+diff --git a/mono/utils/mono-threads-posix-signals.c b/mono/utils/mono-threads-posix-signals.c
+index 1e1c4718..9eda0842 100644
+--- a/mono/utils/mono-threads-posix-signals.c
++++ b/mono/utils/mono-threads-posix-signals.c
+@@ -13,7 +13,14 @@
+ 
+ #include "mono-threads.h"
+ 
+-#if defined(USE_POSIX_BACKEND)
++/*
++ * Signal-number selection and the suspend/restart/abort signal handlers. Every
++ * line of this file depends on POSIX signal delivery, which the PS Vita does
++ * not provide, so it is excluded on HOST_VITA. src/monovita/vita_thread.c
++ * supplies the four mono_threads_suspend_* entry points other translation
++ * units reference.
++ */
++#if defined(USE_POSIX_BACKEND) && !defined(HOST_VITA)
+ 
+ #include <errno.h>
+ #include <mono/utils/mono-errno.h>
+diff --git a/mono/utils/mono-threads-posix.c b/mono/utils/mono-threads-posix.c
+index cd32e6b0..22f04db0 100644
+--- a/mono/utils/mono-threads-posix.c
++++ b/mono/utils/mono-threads-posix.c
+@@ -348,7 +348,18 @@ mono_native_thread_processor_id_get (void)
+ 
+ #endif /* defined(_POSIX_VERSION) */
+ 
+-#if defined(USE_POSIX_BACKEND)
++/*
++ * The block below is the signal-based preemptive suspend implementation. It
++ * needs pthread_kill delivery, sigaction, and mono_threads_pthread_kill (which
++ * is defined inside the _POSIX_VERSION block above and so is absent here).
++ *
++ * On HOST_VITA there is no usable signal delivery, and the platform layer in
++ * src/monovita/vita_thread.c provides these entry points instead -- as
++ * implementations that abort with a diagnostic, because under the
++ * cooperative-suspend policy this port requires they must never be called.
++ * Excluding the block is what makes that substitution possible.
++ */
++#if defined(USE_POSIX_BACKEND) && !defined(HOST_VITA)
+ 
+ gboolean
+ mono_threads_suspend_begin_async_suspend (MonoThreadInfo *info, gboolean interrupt_kernel)

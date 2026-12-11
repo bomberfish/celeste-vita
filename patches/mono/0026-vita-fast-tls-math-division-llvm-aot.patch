@@ -1,0 +1,1209 @@
+--- a/mono/utils/mono-tls.h
++++ b/mono/utils/mono-tls.h
+@@ -81,6 +81,53 @@
+ 	return p ? p [index - TLS_MINIMUM_AVAILABLE] : NULL;
+ }
+ 
++#elif defined(HOST_VITA)
++
++/*
++ * vitasdk's pthread_getspecific walks a per-thread key list behind several calls
++ * (measured at ~400 ns on hardware). Every Vita thread instead has 256 kernel TLS
++ * slots, slot k at TPIDRURO - 0x800 + 4k, so each Mono key gets a private slot and
++ * a read is mrc + ldr. That fixed layout also lets the JIT inline TLS access
++ * (mono_tls_offsets). Keys with destructors keep a pthread key too, written in
++ * step, so thread-exit cleanup still runs.
++ */
++#include <pthread.h>
++
++#define MONO_VITA_TLS_FIRST_SLOT 0xC0
++#define MONO_VITA_TLS_MAX_KEYS 32
++#define MONO_VITA_TLS_OFFSET(key) (-0x800 + 4 * (MONO_VITA_TLS_FIRST_SLOT + (int)(key)))
++
++#define MonoNativeTlsKey guint32
++
++extern pthread_key_t mono_vita_tls_dtor_keys [MONO_VITA_TLS_MAX_KEYS];
++extern guint8 mono_vita_tls_has_dtor [MONO_VITA_TLS_MAX_KEYS];
++
++static inline gpointer *
++mono_vita_tls_slot (MonoNativeTlsKey key)
++{
++	char *tp;
++	__asm__ ("mrc p15, 0, %0, c13, c0, 3" : "=r" (tp));
++	return (gpointer *) (tp + MONO_VITA_TLS_OFFSET (key));
++}
++
++MONO_INLINE gpointer
++mono_native_tls_get_value (MonoNativeTlsKey key)
++{
++	return *mono_vita_tls_slot (key);
++}
++
++int mono_native_tls_alloc (MonoNativeTlsKey *key, void *destructor);
++void mono_native_tls_free (MonoNativeTlsKey key);
++
++MONO_INLINE int
++mono_native_tls_set_value (MonoNativeTlsKey key, gpointer value)
++{
++	*mono_vita_tls_slot (key) = value;
++	if (mono_vita_tls_has_dtor [key])
++		return !pthread_setspecific (mono_vita_tls_dtor_keys [key], value);
++	return 1;
++}
++
+ #else
+ 
+ #include <pthread.h>
+--- a/mono/utils/mono-tls.c
++++ b/mono/utils/mono-tls.c
+@@ -10,6 +10,7 @@
+ 
+ #include "mono-tls.h"
+ #include "mono-tls-inline.h"
++#include "atomic.h"
+ 
+ #ifdef MONO_KEYWORD_THREAD
+ 
+@@ -110,7 +111,9 @@
+ 
+ #else
+ 
+-#if defined(TARGET_AMD64) && (defined(TARGET_MACH) || defined(HOST_WIN32))
++#if defined(HOST_VITA)
++#define MONO_THREAD_VAR_OFFSET(key,offset) (offset) = MONO_VITA_TLS_OFFSET (key)
++#elif defined(TARGET_AMD64) && (defined(TARGET_MACH) || defined(HOST_WIN32))
+ #define MONO_THREAD_VAR_OFFSET(key,offset) (offset) = (gint32)key
+ #elif defined(TARGET_X86) && (defined(TARGET_MACH) || defined(HOST_WIN32))
+ #define MONO_THREAD_VAR_OFFSET(key,offset) (offset) = (gint32)key
+@@ -128,7 +131,38 @@
+ 
+ gint32 mono_tls_offsets [TLS_KEY_NUM];
+ 
++#if defined(HOST_VITA)
++pthread_key_t mono_vita_tls_dtor_keys [MONO_VITA_TLS_MAX_KEYS];
++guint8 mono_vita_tls_has_dtor [MONO_VITA_TLS_MAX_KEYS];
++static gint32 mono_vita_tls_next_key;
++
++int
++mono_native_tls_alloc (MonoNativeTlsKey *key, void *destructor)
++{
++	gint32 index = mono_atomic_inc_i32 (&mono_vita_tls_next_key) - 1;
++	if (index >= MONO_VITA_TLS_MAX_KEYS)
++		g_error ("Vita TLS: more than %d Mono TLS keys", MONO_VITA_TLS_MAX_KEYS);
++	if (destructor) {
++		if (pthread_key_create (&mono_vita_tls_dtor_keys [index], (void (*)(void*)) destructor) != 0)
++			return 0;
++		mono_vita_tls_has_dtor [index] = 1;
++	}
++	*key = (MonoNativeTlsKey) index;
++	return 1;
++}
++
+ void
++mono_native_tls_free (MonoNativeTlsKey key)
++{
++	/* Slots are not recycled; the runtime frees its keys only at shutdown. */
++	if (mono_vita_tls_has_dtor [key]) {
++		pthread_key_delete (mono_vita_tls_dtor_keys [key]);
++		mono_vita_tls_has_dtor [key] = 0;
++	}
++}
++#endif
++
++void
+ mono_tls_init_gc_keys (void)
+ {
+ #ifdef MONO_KEYWORD_THREAD
+--- a/mono/mini/mini-arm.c
++++ b/mono/mini/mini-arm.c
+@@ -11,6 +11,7 @@
+  * Copyright 2011 Xamarin, Inc (http://www.xamarin.com)
+  * Licensed under the MIT license. See LICENSE file in the project root for full license information.
+  */
++#include <math.h>
+ #include "mini.h"
+ #include <string.h>
+ 
+@@ -370,7 +371,12 @@
+ gboolean
+ mono_arch_have_fast_tls (void)
+ {
+-#ifdef HAVE_AEABI_READ_TP
++#if defined(HOST_VITA)
++	/* Mono's keys live in fixed kernel TLS slots below TPIDRURO (utils/mono-tls.h). */
++	if (mini_debug_options.use_fallback_tls)
++		return FALSE;
++	return v7_supported;
++#elif defined(HAVE_AEABI_READ_TP)
+ 	static gboolean have_fast_tls = FALSE;
+         static gboolean inited = FALSE;
+ 
+@@ -632,6 +638,7 @@
+ static guint8*
+ get_delegate_invoke_impl (MonoTrampInfo **info, gboolean has_target, gboolean param_count)
+ {
++	VITA_CODE_WRITE_GUARD ();
+ 	guint8 *code, *start;
+ 	GSList *unwind_ops = mono_arch_get_cie_program ();
+ 
+@@ -3777,6 +3784,7 @@
+ static void
+ emit_thunk (guint8 *code, gconstpointer target)
+ {
++	VITA_CODE_WRITE_GUARD ();
+ 	guint8 *p = code;
+ 
+ 	ARM_LDR_IMM (code, ARMREG_IP, ARMREG_PC, 0);
+@@ -3792,6 +3800,7 @@
+ static void
+ handle_thunk (MonoCompile *cfg, MonoDomain *domain, guchar *code, const guchar *target)
+ {
++	VITA_CODE_WRITE_GUARD ();
+ 	MonoJitInfo *ji = NULL;
+ 	MonoThunkJitInfo *info;
+ 	guint8 *thunks, *p;
+@@ -5760,6 +5769,15 @@
+ 			break;		
+ 		case OP_FNEG:
+ 			ARM_NEGD (code, ins->dreg, ins->sreg1);
++			break;
++		case OP_ABS:
++			ARM_ABSD (code, ins->dreg, ins->sreg1);
++			break;
++		case OP_SQRT:
++			ARM_SQRTD (code, ins->dreg, ins->sreg1);
++			break;
++		case OP_ABSF:
++			ARM_ABSS (code, ins->dreg, ins->sreg1);
+ 			break;
+ 		case OP_FREM:
+ 			/* emulated */
+@@ -6868,13 +6886,142 @@
+ 
+ void
+ mono_arch_finish_init (void)
++{
++}
++
++#if defined(HOST_VITA)
++/*
++ * System.Math on the Vita. Without arch intrinsics every Math call went through a
++ * native-to-managed icall wrapper (LMF push, TLS, exception check): 150-900 ns per
++ * call on hardware, for operations that are one VFP instruction. Abs/Sqrt become
++ * VFP instructions; the rest become direct calls without a wrapper. These icalls
++ * are pure, never throw and never touch managed state, so the wrapper bought
++ * nothing but a stack-walkable frame.
++ *
++ * Floor/Ceiling/Round use the 2^52 trick: for |x| < 2^52, (|x| + 2^52) - 2^52 is
++ * |x| rounded to nearest-even, exactly, in the default rounding mode (which the
++ * runtime never changes). Larger magnitudes, infinities and NaN are returned
++ * unchanged, as integral values already are. Signed zeros match the C library /
++ * ves_icall results, including Math.Round's copysign.
++ */
++#define VITA_TWO52 4503599627370496.0
++
++static double
++vita_round_even_abs (double ax)
++{
++	volatile double big = VITA_TWO52;
++	return (ax + big) - big;
++}
++
++static double
++vita_math_round (double x)
++{
++	double ax = fabs (x);
++	if (!(ax < VITA_TWO52))
++		return x;
++	return copysign (vita_round_even_abs (ax), x);
++}
++
++static double
++vita_math_floor (double x)
++{
++	double ax = fabs (x), r;
++	if (!(ax < VITA_TWO52))
++		return x;
++	r = copysign (vita_round_even_abs (ax), x);
++	if (r > x)
++		r -= 1.0;
++	return r;
++}
++
++static double
++vita_math_ceiling (double x)
++{
++	return -vita_math_floor (-x);
++}
++
++static gconstpointer
++vita_math_direct (const char *name, int nparams)
++{
++	if (nparams == 1) {
++		if (!strcmp (name, "Floor")) return (gconstpointer) vita_math_floor;
++		if (!strcmp (name, "Ceiling")) return (gconstpointer) vita_math_ceiling;
++		if (!strcmp (name, "Round")) return (gconstpointer) vita_math_round;
++		if (!strcmp (name, "Sin")) return (gconstpointer) sin;
++		if (!strcmp (name, "Cos")) return (gconstpointer) cos;
++		if (!strcmp (name, "Tan")) return (gconstpointer) tan;
++		if (!strcmp (name, "Asin")) return (gconstpointer) asin;
++		if (!strcmp (name, "Acos")) return (gconstpointer) acos;
++		if (!strcmp (name, "Atan")) return (gconstpointer) atan;
++		if (!strcmp (name, "Exp")) return (gconstpointer) exp;
++		if (!strcmp (name, "Log")) return (gconstpointer) log;
++		if (!strcmp (name, "Log10")) return (gconstpointer) log10;
++		if (!strcmp (name, "Sinh")) return (gconstpointer) sinh;
++		if (!strcmp (name, "Cosh")) return (gconstpointer) cosh;
++		if (!strcmp (name, "Tanh")) return (gconstpointer) tanh;
++	} else if (nparams == 2) {
++		if (!strcmp (name, "Atan2")) return (gconstpointer) atan2;
++		if (!strcmp (name, "Pow")) return (gconstpointer) pow;
++	}
++	return NULL;
++}
++
++static gboolean
++vita_is_math_icall (MonoMethod *cmethod)
+ {
++	MonoClass *klass = cmethod->klass;
++	return (cmethod->iflags & METHOD_IMPL_ATTRIBUTE_INTERNAL_CALL)
++		&& m_class_get_image (klass) == mono_defaults.corlib
++		&& !strcmp (m_class_get_name_space (klass), "System")
++		&& !strcmp (m_class_get_name (klass), "Math");
+ }
++#endif
+ 
+ MonoInst*
+ mono_arch_emit_inst_for_method (MonoCompile *cfg, MonoMethod *cmethod, MonoMethodSignature *fsig, MonoInst **args)
+ {
+-	/* FIXME: */
++#if defined(HOST_VITA)
++	MonoInst *ins;
++	int i;
++
++	if (!IS_VFP || !fsig || fsig->hasthis || !vita_is_math_icall (cmethod))
++		return NULL;
++	if (fsig->param_count == 1 && fsig->params [0]->type == MONO_TYPE_R8
++	    && fsig->ret->type == MONO_TYPE_R8
++	    && (!strcmp (cmethod->name, "Abs") || !strcmp (cmethod->name, "Sqrt"))) {
++		MONO_INST_NEW (cfg, ins, cmethod->name [0] == 'A' ? OP_ABS : OP_SQRT);
++		ins->type = STACK_R8;
++		ins->dreg = mono_alloc_freg (cfg);
++		ins->sreg1 = args [0]->dreg;
++		MONO_ADD_INS (cfg->cbb, ins);
++		return ins;
++	}
++	if (fsig->param_count == 1 && fsig->params [0]->type == MONO_TYPE_R4
++	    && fsig->ret->type == MONO_TYPE_R4 && !strcmp (cmethod->name, "Abs")) {
++		if (cfg->r4fp) {
++			MONO_INST_NEW (cfg, ins, OP_ABSF);
++			ins->type = STACK_R4;
++		} else {
++			/* Without float32 the value is carried as a double. */
++			MONO_INST_NEW (cfg, ins, OP_ABS);
++			ins->type = STACK_R8;
++		}
++		ins->dreg = mono_alloc_freg (cfg);
++		ins->sreg1 = args [0]->dreg;
++		MONO_ADD_INS (cfg->cbb, ins);
++		return ins;
++	}
++	if (fsig->ret->type != MONO_TYPE_R8)
++		return NULL;
++	for (i = 0; i < fsig->param_count; i++)
++		if (fsig->params [i]->type != MONO_TYPE_R8)
++			return NULL;
++	{
++		gconstpointer func = vita_math_direct (cmethod->name, fsig->param_count);
++		if (func)
++			return mini_emit_native_call (cfg, func, fsig, args);
++	}
++#endif
+ 	return NULL;
+ }
+ 
+@@ -6949,6 +7096,7 @@
+ mono_arch_build_imt_trampoline (MonoVTable *vtable, MonoDomain *domain, MonoIMTCheckItem **imt_entries, int count,
+ 	gpointer fail_tramp)
+ {
++	VITA_CODE_WRITE_GUARD ();
+ 	int size, i;
+ 	arminstr_t *code, *start;
+ 	gboolean large_offsets = FALSE;
+@@ -7215,6 +7363,7 @@
+ void
+ mono_arch_set_breakpoint (MonoJitInfo *ji, guint8 *ip)
+ {
++	VITA_CODE_WRITE_GUARD ();
+ 	guint8 *code = ip;
+ 	guint32 native_offset = ip - (guint8*)ji->code_start;
+ 
+@@ -7262,6 +7411,7 @@
+ void
+ mono_arch_clear_breakpoint (MonoJitInfo *ji, guint8 *ip)
+ {
++	VITA_CODE_WRITE_GUARD ();
+ 	guint8 *code = ip;
+ 	int i;
+ 
+--- a/mono/mini/cpu-arm.md
++++ b/mono/mini/cpu-arm.md
+@@ -252,6 +252,8 @@
+ aotconst: dest:i len:16
+ objc_get_selector: dest:i len:32
+ sqrt: dest:f src1:f len:4
++abs: dest:f src1:f len:4
++absf: dest:f src1:f len:4
+ adc: dest:i src1:i src2:i len:4
+ addcc: dest:i src1:i src2:i len:4
+ subcc: dest:i src1:i src2:i len:4
+--- a/mono/mini/calls.c
++++ b/mono/mini/calls.c
+@@ -657,6 +657,12 @@
+ 	MONO_ADD_INS (cfg->cbb, (MonoInst*)call);
+ 
+ 	return (MonoInst*)call;
++}
++
++MonoInst*
++mini_emit_native_call (MonoCompile *cfg, gconstpointer func, MonoMethodSignature *sig, MonoInst **args)
++{
++	return mono_emit_native_call (cfg, func, sig, args);
+ }
+ 
+ MonoInst*
+--- a/mono/mini/mini.h
++++ b/mono/mini/mini.h
+@@ -2127,6 +2127,7 @@
+ MonoInst *mono_get_got_var (MonoCompile *cfg);
+ void      mono_add_seq_point (MonoCompile *cfg, MonoBasicBlock *bb, MonoInst *ins, int native_offset);
+ void      mono_add_var_location (MonoCompile *cfg, MonoInst *var, gboolean is_reg, int reg, int offset, int from, int to);
++MonoInst* mini_emit_native_call (MonoCompile *cfg, gconstpointer func, MonoMethodSignature *sig, MonoInst **args);
+ MonoInst* mono_emit_jit_icall_id (MonoCompile *cfg, MonoJitICallId jit_icall_id, MonoInst **args);
+ #define mono_emit_jit_icall(cfg, name, args) (mono_emit_jit_icall_id ((cfg), MONO_JIT_ICALL_ ## name, (args)))
+ 
+--- a/mono/mini/decompose.c
++++ b/mono/mini/decompose.c
+@@ -448,6 +448,27 @@
+ 	case OP_IREM_UN:
+ 		if (cfg->backend->emulate_div && mono_arch_opcode_needs_emulation (cfg, ins->opcode))
+ 			emulate = TRUE;
++#if defined(HOST_VITA) || defined(TARGET_VITA)
++		/* The Vita's Cortex-A9 has no divide instruction. Check for the two
++		 * exceptions here, inline, so the emulation helper cannot throw and is
++		 * called without an icall wrapper (mini-runtime.c): every `/` and `%`
++		 * in game code otherwise paid a full LMF transition. */
++		if (emulate && cfg->backend->need_div_check) {
++			int reg1 = alloc_ireg (cfg);
++			int reg2 = alloc_ireg (cfg);
++			MONO_EMIT_NEW_ICOMPARE_IMM (cfg, ins->sreg2, 0);
++			MONO_EMIT_NEW_COND_EXC (cfg, IEQ, "DivideByZeroException");
++			if (ins->opcode == OP_IDIV || ins->opcode == OP_IREM) {
++				MONO_EMIT_NEW_ICOMPARE_IMM (cfg, ins->sreg2, -1);
++				MONO_EMIT_NEW_UNALU (cfg, OP_ICEQ, reg1, -1);
++				MONO_EMIT_NEW_ICOMPARE_IMM (cfg, ins->sreg1, 0x80000000);
++				MONO_EMIT_NEW_UNALU (cfg, OP_ICEQ, reg2, -1);
++				MONO_EMIT_NEW_BIALU (cfg, OP_IAND, reg1, reg1, reg2);
++				MONO_EMIT_NEW_ICOMPARE_IMM (cfg, reg1, 1);
++				MONO_EMIT_NEW_COND_EXC (cfg, IEQ, "OverflowException");
++			}
++		}
++#endif
+ 		if (!emulate) {
+ 			if (cfg->backend->need_div_check) {
+ 				int reg1 = alloc_ireg (cfg);
+--- a/mono/mini/mini-runtime.c
++++ b/mono/mini/mini-runtime.c
+@@ -4534,11 +4534,19 @@
+ #endif
+ 
+ #if defined(MONO_ARCH_EMULATE_MUL_DIV) || defined(MONO_ARCH_EMULATE_DIV)
++#if defined(HOST_VITA) || defined(TARGET_VITA)
++	/* Divisor checks are emitted inline (decompose.c), so these cannot throw. */
++	register_opcode_emulation (OP_IDIV, __emul_op_idiv, mono_icall_sig_int32_int32_int32, mono_idiv, TRUE);
++	register_opcode_emulation (OP_IDIV_UN, __emul_op_idiv_un, mono_icall_sig_int32_int32_int32, mono_idiv_un, TRUE);
++	register_opcode_emulation (OP_IREM, __emul_op_irem, mono_icall_sig_int32_int32_int32, mono_irem, TRUE);
++	register_opcode_emulation (OP_IREM_UN, __emul_op_irem_un, mono_icall_sig_int32_int32_int32, mono_irem_un, TRUE);
++#else
+ 	register_opcode_emulation (OP_IDIV, __emul_op_idiv, mono_icall_sig_int32_int32_int32, mono_idiv, FALSE);
+ 	register_opcode_emulation (OP_IDIV_UN, __emul_op_idiv_un, mono_icall_sig_int32_int32_int32, mono_idiv_un, FALSE);
+ 	register_opcode_emulation (OP_IREM, __emul_op_irem, mono_icall_sig_int32_int32_int32, mono_irem, FALSE);
+ 	register_opcode_emulation (OP_IREM_UN, __emul_op_irem_un, mono_icall_sig_int32_int32_int32, mono_irem_un, FALSE);
+ #endif
++#endif
+ 
+ #ifdef MONO_ARCH_EMULATE_MUL_DIV
+ 	register_opcode_emulation (OP_IMUL, __emul_op_imul, mono_icall_sig_int32_int32_int32, mono_imul, TRUE);
+@@ -4586,9 +4594,15 @@
+ 	register_opcode_emulation (OP_LCONV_TO_R_UN, __emul_lconv_to_r8_un, mono_icall_sig_double_long, mono_lconv_to_r8_un, FALSE);
+ #endif
+ #ifdef MONO_ARCH_EMULATE_FREM
++#if defined(HOST_VITA) || defined(TARGET_VITA)
++	/* fmod never throws; no wrapper (Celeste uses float % constantly). */
++	register_opcode_emulation (OP_FREM, __emul_frem, mono_icall_sig_double_double_double, mono_fmod, TRUE);
++	register_opcode_emulation (OP_RREM, __emul_rrem, mono_icall_sig_float_float_float, fmodf, TRUE);
++#else
+ 	register_opcode_emulation (OP_FREM, __emul_frem, mono_icall_sig_double_double_double, mono_fmod, FALSE);
+ 	register_opcode_emulation (OP_RREM, __emul_rrem, mono_icall_sig_float_float_float, fmodf, FALSE);
+ #endif
++#endif
+ 
+ #ifdef MONO_ARCH_SOFT_FLOAT_FALLBACK
+ 	if (mono_arch_is_soft_float ()) {
+--- a/mono/mini/aot-runtime.c
++++ b/mono/mini/aot-runtime.c
+@@ -2162,6 +2162,12 @@
+ 	} else {
+ 		char *err;
+ 
++#ifdef HOST_VITA
++		/* Only images linked in by src/monovita/vita_aot_loader.c exist here; the
++		 * port's dl shim resolves names against a static table and cannot open a
++		 * shared object. Everything else is JIT-compiled. */
++		return;
++#endif
+ 		if (enable_aot_cache)
+ 			sofile = aot_cache_load_module (assembly, &aot_name);
+ 		if (!sofile) {
+--- a/mono/mini/aot-compiler.c
++++ b/mono/mini/aot-compiler.c
+@@ -239,6 +239,9 @@
+ 	char *logfile;
+ 	char *llvm_opts;
+ 	char *llvm_llc;
++	char *vita_hooked;
++	char *vita_no_inline_from;
++	char *vita_only;
+ 	char *llvm_cpu_attr;
+ 	gboolean use_current_cpu;
+ 	gboolean dump_json;
+@@ -1124,7 +1127,9 @@
+ 	/* NOP */
+ 	acfg->align_pad_value = 0x90;
+ #endif
++#if defined(TARGET_X86) || defined(TARGET_AMD64)
+ 	g_string_append (acfg->llc_args, " -enable-implicit-null-checks -disable-fault-maps");
++#endif
+ 
+ 	if (mono_use_fast_math) {
+ 		// same parameters are passed to opt and LLVM JIT
+@@ -1146,7 +1151,11 @@
+ 			}
+ 		}
+ 
+-#if defined(ARM_FPU_VFP_HARD)
++#if defined(TARGET_VITA)
++		/* PS Vita: Cortex-A9 MPCore, VFPv3 with 32 D registers and NEON. */
++		g_string_append (acfg->llc_args, " -mcpu=cortex-a9 -mattr=+vfp3,+neon -float-abi=hard");
++		g_string_append (acfg->as_args, " -mfpu=neon");
++#elif defined(ARM_FPU_VFP_HARD)
+ 		g_string_append (acfg->llc_args, " -mattr=+vfp2,-neon,+d16 -float-abi=hard");
+ 		g_string_append (acfg->as_args, " -mfpu=vfp3");
+ #elif defined(ARM_FPU_VFP)
+@@ -8240,6 +8249,12 @@
+ 			} else {
+ 				opts->llvm_opts = g_strdup (arg + strlen ("llvmopts="));
+ 			}
++		} else if (str_begins_with (arg, "vita-no-inline-from=")) {
++			opts->vita_no_inline_from = g_strdup (arg + strlen ("vita-no-inline-from="));
++		} else if (str_begins_with (arg, "vita-hooked=")) {
++			opts->vita_hooked = g_strdup (arg + strlen ("vita-hooked="));
++		} else if (str_begins_with (arg, "vita-only=")) {
++			opts->vita_only = g_strdup (arg + strlen ("vita-only="));
+ 		} else if (str_begins_with (arg, "llvmllc=")){
+ 			opts->llvm_llc = g_strdup (arg + strlen ("llvmllc="));
+ 		} else if (!strcmp (arg, "deterministic")) {
+@@ -8598,7 +8613,137 @@
+  *   AOT compile a given method.
+  * This function might be called by multiple threads, so it must be thread-safe.
+  */
++/*
++ * PS Vita: methods the port detours at runtime, as logged by
++ * src/monovita/vita_jit_policy.c ("aot-hooked: <assembly> 0x<token> <name>").
++ * They are left to the JIT, where the detour is planted on a JIT prologue, and
++ * flagged NoInlining so no AOT caller embeds the original body.
++ */
++static GHashTable *vita_hooked;
++
++static char *
++vita_hooked_key (MonoMethod *method)
++{
++	return g_strdup_printf ("%s %08x", mono_image_get_name (m_class_get_image (method->klass)), mono_method_get_token (method));
++}
++
++static MonoImage *
++vita_find_image (MonoAotCompile *acfg, const char *name)
++{
++	int i;
++	if (!strcmp (mono_image_get_name (acfg->image), name))
++		return acfg->image;
++	for (i = 0; i < acfg->image->tables [MONO_TABLE_ASSEMBLYREF].rows; i++) {
++		MonoAssembly *ref = acfg->image->references ? acfg->image->references [i] : NULL;
++		if (ref && ref != REFERENCE_MISSING && ref->image && !strcmp (mono_image_get_name (ref->image), name))
++			return ref->image;
++	}
++	return NULL;
++}
++
+ static void
++vita_load_hooked (MonoAotCompile *acfg)
++{
++	char *contents;
++	gsize len;
++	gchar **lines;
++	int i, flagged = 0, listed = 0;
++
++	if (!g_file_get_contents (acfg->aot_opts.vita_hooked, &contents, &len, NULL)) {
++		aot_printerrf (acfg, "vita-hooked: cannot read %s\n", acfg->aot_opts.vita_hooked);
++		exit (1);
++	}
++	vita_hooked = g_hash_table_new (g_str_hash, g_str_equal);
++	/* Load references so hooked methods of other assemblies can be flagged too. */
++	for (i = 0; i < acfg->image->tables [MONO_TABLE_ASSEMBLYREF].rows; i++)
++		mono_assembly_load_reference (acfg->image, i);
++	lines = g_strsplit (contents, "\n", -1);
++	for (i = 0; lines [i]; i++) {
++		char aname [256];
++		unsigned int token;
++		const char *line = strstr (lines [i], "aot-hooked: ");
++		if (!line || sscanf (line, "aot-hooked: %255s 0x%x", aname, &token) != 2)
++			continue;
++		listed++;
++		g_hash_table_insert (vita_hooked, g_strdup_printf ("%s %08x", aname, token), GINT_TO_POINTER (1));
++		MonoImage *image = vita_find_image (acfg, aname);
++		if (!image)
++			continue;
++		ERROR_DECL (error);
++		MonoMethod *m = mono_get_method_checked (image, token, NULL, NULL, error);
++		if (m) {
++			m->iflags |= METHOD_IMPL_ATTRIBUTE_NOINLINING;
++			flagged++;
++		}
++		mono_error_cleanup (error);
++	}
++	g_strfreev (lines);
++	g_free (contents);
++	aot_printf (acfg, "vita-hooked: %d listed, %d resolved and flagged NoInlining\n", listed, flagged);
++}
++
++/* Profile-guided selection (vita-only=<census>): the device logs every method
++ * its JIT compiles ("<assembly> 0x<token>" of the generic definition). Only those
++ * are compiled, so a large assembly such as mscorlib fits the Vita's ~20 MiB of
++ * executable memory; anything else is JIT-compiled as before. Wrappers are kept. */
++static GHashTable *vita_only;
++
++static void
++vita_load_only (MonoAotCompile *acfg)
++{
++	char *contents;
++	gsize len;
++	gchar **lines;
++	int i, n = 0;
++	if (!g_file_get_contents (acfg->aot_opts.vita_only, &contents, &len, NULL)) {
++		aot_printerrf (acfg, "vita-only: cannot read %s\n", acfg->aot_opts.vita_only);
++		exit (1);
++	}
++	vita_only = g_hash_table_new (g_str_hash, g_str_equal);
++	lines = g_strsplit (contents, "\n", -1);
++	for (i = 0; lines [i]; i++) {
++		char aname [256];
++		unsigned int token;
++		if (sscanf (lines [i], "%255s 0x%x", aname, &token) != 2)
++			continue;
++		g_hash_table_insert (vita_only, g_strdup_printf ("%s %08x", aname, token), GINT_TO_POINTER (1));
++		n++;
++	}
++	g_strfreev (lines);
++	g_free (contents);
++	aot_printf (acfg, "vita-only: %d methods in the census\n", n);
++}
++
++static gboolean
++vita_only_allows (MonoMethod *method)
++{
++	MonoMethod *def = method;
++	char *key;
++	gboolean found;
++	if (!vita_only || method->wrapper_type != MONO_WRAPPER_NONE)
++		return TRUE;
++	if (method->is_inflated)
++		def = ((MonoMethodInflated *) method)->declaring;
++	key = g_strdup_printf ("%s %08x", mono_image_get_name (m_class_get_image (def->klass)), mono_method_get_token (def));
++	found = g_hash_table_lookup (vita_only, key) != NULL;
++	g_free (key);
++	return found;
++}
++
++static gboolean
++vita_is_hooked (MonoMethod *method)
++{
++	char *key;
++	gboolean found;
++	if (!vita_hooked || method->wrapper_type != MONO_WRAPPER_NONE || method->is_inflated)
++		return FALSE;
++	key = vita_hooked_key (method);
++	found = g_hash_table_lookup (vita_hooked, key) != NULL;
++	g_free (key);
++	return found;
++}
++
++static void
+ compile_method (MonoAotCompile *acfg, MonoMethod *method)
+ {
+ 	MonoCompile *cfg;
+@@ -8627,6 +8772,14 @@
+ 	if (method->iflags & METHOD_IMPL_ATTRIBUTE_INTERNAL_CALL)
+ 		return;
+ 
++	if (!vita_only_allows (method))
++		return;
++
++	if (vita_is_hooked (method)) {
++		aot_printf (acfg, "vita-hooked: left to the JIT: %s\n", mono_method_full_name (method, TRUE));
++		return;
++	}
++
+ 	wrapped = mono_marshal_method_from_wrapper (method);
+ 	if (wrapped && (wrapped->iflags & METHOD_IMPL_ATTRIBUTE_INTERNAL_CALL) && wrapped->is_generic)
+ 		// FIXME: The wrapper should be generic too, but it is not
+@@ -13601,6 +13754,46 @@
+ 	acfg->aot_opts.clangxx = g_strdup ("clang++");
+ 
+ 	mono_aot_parse_options (aot_options, &acfg->aot_opts);
++
++	if (acfg->aot_opts.vita_hooked)
++		vita_load_hooked (acfg);
++	if (acfg->aot_opts.vita_only)
++		vita_load_only (acfg);
++	if (acfg->aot_opts.vita_no_inline_from) {
++		extern MonoImage *mono_vita_no_inline_image;
++		int r;
++		for (r = 0; r < acfg->image->tables [MONO_TABLE_ASSEMBLYREF].rows; r++)
++			mono_assembly_load_reference (acfg->image, r);
++		mono_vita_no_inline_image = vita_find_image (acfg, acfg->aot_opts.vita_no_inline_from);
++		if (!mono_vita_no_inline_image) {
++			aot_printerrf (acfg, "vita-no-inline-from: %s is not referenced\n", acfg->aot_opts.vita_no_inline_from);
++			exit (1);
++		}
++		aot_printf (acfg, "vita-no-inline-from: %s methods are called, never inlined\n", acfg->aot_opts.vita_no_inline_from);
++	}
++	if (g_getenv ("VITA_AOT_LAYOUT")) {
++		/* Debug aid: field offsets as this compiler lays the classes out, to compare
++		 * with the device runtime (aot-layout-probe.txt). */
++		gchar **names = g_strsplit (g_getenv ("VITA_AOT_LAYOUT"), ",", -1);
++		for (int i = 0; names [i]; i++) {
++			char *dot = strrchr (names [i], '.');
++			if (!dot)
++				continue;
++			*dot = 0;
++			ERROR_DECL (lerror);
++			MonoClass *klass = mono_class_from_name_checked (acfg->image, names [i], dot + 1, lerror);
++			mono_error_cleanup (lerror);
++			if (!klass)
++				continue;
++			mono_class_init_internal (klass);
++			printf ("layout: %s.%s instance size %d\n", names [i], dot + 1, mono_class_instance_size (klass));
++			gpointer iter = NULL;
++			MonoClassField *field;
++			while ((field = mono_class_get_fields_internal (klass, &iter)))
++				printf ("layout:   %s.%s.%s @ %d\n", names [i], dot + 1, mono_field_get_name (field), field->offset);
++		}
++		g_strfreev (names);
++	}
+ 
+ 	if (acfg->aot_opts.direct_extern_calls && !(acfg->aot_opts.llvm && acfg->aot_opts.static_link)) {
+ 		aot_printerrf (acfg, "The 'direct-extern-calls' option requires the 'llvm' and 'static' options.\n");
+--- a/mono/mini/mini.c
++++ b/mono/mini/mini.c
+@@ -2103,14 +2103,11 @@
+ 		}
+ 		case MONO_PATCH_INFO_SWITCH: {
+ 			gpointer *table;
+-			/* Reserve before taking the VM writer: allocation can take the domain lock. */
+-			mono_codeman_disable_write ();
+ 			if (cfg->method->dynamic) {
+ 				table = (void **)mono_code_manager_reserve (cfg->dynamic_info->code_mp, sizeof (gpointer) * patch_info->data.table->table_size);
+ 			} else {
+ 				table = (void **)mono_domain_code_reserve (cfg->domain, sizeof (gpointer) * patch_info->data.table->table_size);
+ 			}
+-			mono_codeman_enable_write ();
+ 
+ 			for (i = 0; i < patch_info->data.table->table_size; i++) {
+ 				/* Might be NULL if the switch is eliminated */
+@@ -2132,6 +2129,18 @@
+ }
+ 
+ /* Those patches require the JitInfo of the compiled method already be in place when used */
++#ifdef __vita__
++/* Declared HERE as well as further down, because this is the FIRST use in the file and it
++ * sits ~800 lines above the other block. Without this the build fails with
++ *
++ *   mini.c:2341: error: implicit declaration of function 'vita_split_patch_bracket'
++ *
++ * which is why the Mono tree has not compiled since that call was added -- and therefore
++ * why the split-bracket fix it gates, described as "the fix for a freeze that hit 40-50%
++ * of launches", has never actually been built into a binary. */
++extern int vita_split_patch_bracket (void);
++#endif
++
+ static void
+ mono_postprocess_patches_after_ji_publish (MonoCompile *cfg)
+ {
+@@ -2320,9 +2329,52 @@
+ 			if (ji->type == MONO_PATCH_INFO_NONE)
+ 				continue;
+ 
+-			target = mono_resolve_patch_target (cfg->method, cfg->domain, cfg->native_code, ji, cfg->run_cctors, cfg->error);
++			/* RELEASE THE CODE-WRITE LOCK ACROSS THE RESOLVE.
++			 *
++			 * This is the fix for the loading freeze. mono_resolve_patch_target
++			 * takes Mono's own locks, and holding the port's code-write lock
++			 * across it inverts the lock order: captured at a live stall,
++			 * GAME_LOADER held the code-write lock inside mini_method_compile and
++			 * was blocked on an unnamed POSIX semaphore at count 0 (how PTE backs
++			 * a pthread_mutex, i.e. a Mono lock), while the main thread waited for
++			 * the code-write lock. Neither could proceed. No GC was involved --
++			 * the SGen worker was parked on its own queue.
++			 *
++			 * SAFE, because of what that lock actually protects: a store to code
++			 * memory must not race sceKernelSyncVMDomain, the platform's only
++			 * icache flush, which makes the whole VM block inaccessible while it
++			 * runs. mono_resolve_patch_target COMPUTES a target address; it does
++			 * not store into cfg->native_code. The store is
++			 * mono_arch_patch_code_new below, which stays inside the bracket.
++			 *
++			 * Gated so the change can be A/B'd on one binary and reverted from the
++			 * memory card, because the failure mode of getting a code-memory
++			 * invariant wrong is a console fault rather than a failed test. */
++#ifdef __vita__
++			if (vita_split_patch_bracket ()) {
++				mono_codeman_disable_write ();
++				target = mono_resolve_patch_target (cfg->method, cfg->domain, cfg->native_code, ji, cfg->run_cctors, cfg->error);
++				mono_codeman_enable_write ();
++			} else
++#endif
++			{
++				target = mono_resolve_patch_target (cfg->method, cfg->domain, cfg->native_code, ji, cfg->run_cctors, cfg->error);
++			}
+ 			if (!is_ok (cfg->error)) {
+ 				mono_cfg_set_exception (cfg, MONO_EXCEPTION_MONO_ERROR);
++				/* LEAKED THE CODE-WRITE BRACKET HERE, and on this port that is
++				 * not cosmetic. Upstream the bracket is Apple's per-thread JIT
++				 * write-protect flag, so an early return merely leaves writing
++				 * enabled; here it is a real mutex, and returning without the
++				 * matching disable holds it for the life of the process.
++				 *
++				 * That is the code-write lock stall: a later, entirely normal
++				 * compilation on the same thread then blocks on a Mono lock while
++				 * still holding the leaked code-write lock, and every other
++				 * thread that wants to emit code waits forever. It presents as
++				 * "owner alive, just slow", which is what five attempts at this
++				 * chased. */
++				mono_codeman_disable_write ();
+ 				return;
+ 			}
+ 			mono_arch_patch_code_new (cfg, cfg->domain, cfg->native_code, ji, target);
+@@ -2332,13 +2384,12 @@
+ 	mono_arch_patch_code (cfg, cfg->method, cfg->domain, cfg->native_code, cfg->patch_info, cfg->run_cctors, cfg->error);
+ 	if (!is_ok (cfg->error)) {
+ 		mono_cfg_set_exception (cfg, MONO_EXCEPTION_MONO_ERROR);
++		/* Same leak as the resolve path above; see that comment. */
++		mono_codeman_disable_write ();
+ 		return;
+ 	}
+ #endif
+ 
+-	/* Commit only changes allocator metadata and must not nest domain under VM. */
+-	mono_codeman_disable_write ();
+-
+ 	if (cfg->method->dynamic) {
+ 		if (mono_using_xdebug)
+ 			mono_domain_code_commit (code_domain, cfg->native_code, cfg->code_size, cfg->code_len);
+@@ -2348,6 +2399,8 @@
+ 		mono_domain_code_commit (code_domain, cfg->native_code, cfg->code_size, cfg->code_len);
+ 	}
+ 
++	mono_codeman_disable_write ();
++
+ 	MONO_PROFILER_RAISE (jit_code_buffer, (cfg->native_code, cfg->code_len, MONO_PROFILER_CODE_BUFFER_METHOD, cfg->method));
+ 	
+ 	mono_arch_flush_icache (cfg->native_code, cfg->code_len);
+@@ -3087,6 +3140,9 @@
+  */
+ #ifdef __vita__
+ extern void vita_thread_mark (int code);
++extern void vita_jit_gate_enter (void);
++extern void vita_jit_gate_leave (void);
++extern int  vita_split_patch_bracket (void);
+ #define VITA_JIT_MARK 3            /* VITA_THREAD_MARK_JIT_COMPILE */
+ #endif
+ 
+@@ -4085,10 +4141,29 @@
+ 	 * exit leaves a stale mark and silently poisons the measurement. This is its only
+ 	 * call site, so set and clear sit two lines apart and no path can escape them. */
+ 	vita_thread_mark (VITA_JIT_MARK);
++	/* NO JIT GATE HERE, and the reason is worth keeping.
++	 *
++	 * Serialising compilation was tried as a fix for the code-write lock
++	 * inversion and MEASURED NOT TO WORK: with the gate active a launch still
++	 * stalled, with GAME_LOADER inside mini_method_compile (so past the gate)
++	 * holding the code-write lock, while the main thread waited for that lock
++	 * from a path the gate does not cover -- mono_arch_build_imt_trampoline,
++	 * which emits code without going through the JIT entry point.
++	 *
++	 * Gating every path that takes the code-write lock is just the code-write
++	 * lock again, so the gate was the wrong shape. The fix belongs where the
++	 * lock is held across a Mono lock; see the comment at
++	 * mono_codeman_enable_write in mini.c's emit path. */
+ #endif
+ 	cfg = mini_method_compile (method, opt, target_domain, JIT_FLAG_RUN_CCTORS, 0, -1);
+ #ifdef __vita__
+ 	vita_thread_mark (0);
++	{
++		/* src/monovita/vita_jit_policy.c: records JIT-compiled methods for
++		 * profile-guided AOT (jit-census.txt). */
++		extern void vita_jit_census (MonoMethod *method, void *code, int code_len);
++		vita_jit_census (method, cfg ? cfg->native_code : NULL, cfg ? cfg->code_len : 0);
++	}
+ #endif
+ 	gint64 jit_time = 0.0;
+ 	mono_time_track_end (&jit_time, start);
+@@ -4378,9 +4453,3 @@
+ 	// apply parameters passed via -mattr
+ 	return (features | mono_cpu_features_enabled) & ~mono_cpu_features_disabled;
+ }
+-
+-#if defined(__vita__)
+-/* The original-bank runtime requires the allocator/VM lock-order fix above. */
+-__asm__(".global mono_vita_emission_lock_order_v1\n"
+-        ".set mono_vita_emission_lock_order_v1, 1\n");
+-#endif
+--- a/mono/mini/mini-arm.h
++++ b/mono/mini/mini-arm.h
+@@ -441,5 +441,42 @@
+ 
+ CallInfo*
+ mono_arch_get_call_info (MonoMemPool *mp, MonoMethodSignature *sig);
++
+ 
++/* ---- VM-domain write bracket (PS Vita) --------------------------------------
++ *
++ * On this platform the VM domain has ONE owner thread and only that thread may
++ * write to JIT memory; a non-owner's store is an unrecoverable fault, with no
++ * signal and no handler. The domain is therefore held only for the duration of a
++ * write, by the writing thread, and every function that emits or patches code
++ * must open this bracket. See src/monovita/vita_codeman.h for the measurements.
++ *
++ * Mono's own mono_codeman_enable_write()/_disable_write() pair does the same job
++ * and is routed to the same place, but it was added for Apple's per-thread write
++ * protection and only ever placed on the arm64 and LLVM paths -- the ARM32 files
++ * have none of it, hence this.
++ *
++ * A cleanup attribute rather than paired calls: these functions have many
++ * returns, and a release that can be skipped on one path is worse than no
++ * bracket at all, because it would wedge every other thread on the mutex. */
++#if defined(MONO_CROSS_COMPILE)
++/* The AOT cross compiler never writes executable memory. */
++#define VITA_CODE_WRITE_GUARD() do { } while (0)
++#else
++void vita_codeman_begin_write (void);
++void vita_codeman_end_write (void);
++
++static inline void
++vita_code_write_release (const int *unused)
++{
++	(void) unused;
++	vita_codeman_end_write ();
++}
++
++#define VITA_CODE_WRITE_GUARD()                                               \
++	const int vita_wg__ __attribute__ ((cleanup (vita_code_write_release))) = \
++		(vita_codeman_begin_write (), 0)
++#endif
++
++
+ #endif /* __MONO_MINI_ARM_H__ */
+--- a/mono/utils/mono-codeman.c
++++ b/mono/utils/mono-codeman.c
+@@ -74,7 +74,13 @@
+ #define ARCH_MAP_FLAGS 0
+ #endif
+ 
++#if defined(MONO_CROSS_COMPILE)
++/* A cross compiler never runs the code it emits; RWX mappings without MAP_JIT
++ * are refused on Apple Silicon hosts. */
++#define MONO_PROT_RWX (MONO_MMAP_READ|MONO_MMAP_WRITE)
++#else
+ #define MONO_PROT_RWX (MONO_MMAP_READ|MONO_MMAP_WRITE|MONO_MMAP_EXEC|MONO_MMAP_JIT)
++#endif
+ 
+ typedef struct _CodeChunk CodeChunk;
+ 
+@@ -663,9 +669,32 @@
+  *   Enable writing to code memory on the current thread on platforms that need it.
+  * Calls can be nested.
+  */
++/* Implemented in src/monovita/vita_codeman.c. Declared here rather than in a
++ * header for the same reason patch 0008 does it for the icache flush: the port
++ * deliberately exports no Mono-named symbols. */
++#ifdef HOST_VITA
++void vita_codeman_begin_write (void);
++void vita_codeman_end_write (void);
++#else
++/* Host builds (the AOT cross compiler) emit no executable code. */
++static inline void vita_codeman_begin_write (void) { }
++static inline void vita_codeman_end_write (void) { }
++#endif
++
+ void
+ mono_codeman_enable_write (void)
+ {
++	/* On PS Vita this is not about write protection but about mutual exclusion.
++	 * sceKernelSyncVMDomain -- which is the only icache flush this platform has,
++	 * see patch 0008 -- makes the whole VM block inaccessible to other threads
++	 * while it runs, so a store racing a flush takes an unrecoverable fault
++	 * (measured; src/monovita/vita_codeman.h). Concurrent execution is safe, so
++	 * only writers need excluding, and this pair is where that happens.
++	 *
++	 * Mono added these calls for Apple's per-thread JIT write protection and so
++	 * placed them only where arm64 and LLVM need them; the ARM32 emission paths
++	 * were never bracketed, and this port's patches add the missing ones. */
++	vita_codeman_begin_write ();
+ #if defined(HAVE_PTHREAD_JIT_WRITE_PROTECT_NP) && defined(TARGET_OSX)
+ 	if (__builtin_available (macOS 11, *)) {
+ 		int level = GPOINTER_TO_INT (mono_native_tls_get_value (write_level_tls_id));
+@@ -685,6 +714,7 @@
+ void
+ mono_codeman_disable_write (void)
+ {
++	vita_codeman_end_write ();
+ #if defined(HAVE_PTHREAD_JIT_WRITE_PROTECT_NP) && defined(TARGET_OSX)
+ 	if (__builtin_available (macOS 11, *)) {
+ 		int level = GPOINTER_TO_INT (mono_native_tls_get_value (write_level_tls_id));
+--- a/mono/metadata/icall.c
++++ b/mono/metadata/icall.c
+@@ -9420,6 +9420,7 @@
+ typedef enum ICallSigType {
+ 	ICALL_SIG_TYPE_bool     = 0x00,
+ 	ICALL_SIG_TYPE_boolean  = ICALL_SIG_TYPE_bool,
++	ICALL_SIG_TYPE__Bool    = ICALL_SIG_TYPE_bool, /* C23 compilers expand bool to _Bool before pasting */
+ 	ICALL_SIG_TYPE_double   = 0x01,
+ 	ICALL_SIG_TYPE_float    = 0x02,
+ 	ICALL_SIG_TYPE_int      = 0x03,
+--- a/mono/utils/mono-os-mutex.h
++++ b/mono/utils/mono-os-mutex.h
+@@ -96,13 +96,35 @@
+ 	if (G_UNLIKELY (res != 0))
+ 		g_error ("%s: pthread_mutex_destroy failed with \"%s\" (%d)", __func__, g_strerror (res), res);
+ }
++
++#if defined(HOST_VITA)
++/* src/monovita/vita_codeman.c. The port's code-write lock (the Vita's VM-domain
++ * store/sync exclusion) is held across Mono's whole emission window, which takes
++ * Mono mutexes. A thread that must BLOCK on a Mono mutex is not storing code, so
++ * it gives the code-write lock up for the wait and takes it back afterwards; a
++ * holder therefore never sleeps on a Mono lock, and the lock-order inversion that
++ * froze ~1 in 4 launches cannot form. */
++int  vita_codeman_release_for_wait (void);
++void vita_codeman_reacquire_after_wait (int depth);
++#endif
+ 
+ static inline void
+ mono_os_mutex_lock (mono_mutex_t *mutex)
+ {
+ 	int res;
+ 
++#if defined(HOST_VITA)
++	if (pthread_mutex_trylock (mutex) == 0)
++		return;
++	{
++		int depth = vita_codeman_release_for_wait ();
++		res = pthread_mutex_lock (mutex);
++		if (depth)
++			vita_codeman_reacquire_after_wait (depth);
++	}
++#else
+ 	res = pthread_mutex_lock (mutex);
++#endif
+ 	if (G_UNLIKELY (res != 0))
+ 		g_error ("%s: pthread_mutex_lock failed with \"%s\" (%d)", __func__, g_strerror (res), res);
+ }
+--- a/mono/utils/mono-threads-coop.c
++++ b/mono/utils/mono-threads-coop.c
+@@ -112,9 +112,25 @@
+ static void
+ mono_threads_state_poll_with_info (MonoThreadInfo *info);
+ 
++#ifdef __vita__
++/* Provided by the port: src/monovita/vita_prof.c */
++extern int  vita_prof_enabled (void);
++extern void vita_prof_tick (void *ip);
++#endif
++
+ void
+ mono_threads_state_poll (void)
+ {
++#ifdef __vita__
++	/* Self-sampling profiler hook. Mono's own sampler needs POSIX real-time
++	 * signals and is a stub on this platform, and there is no supported way to
++	 * read another thread's PC here -- but full cooperative suspend means every
++	 * managed thread passes through this function constantly, and it knows its own
++	 * caller. So the thread samples itself. Off unless asked for; see
++	 * src/monovita/vita_prof.c for the whole argument and the sampling bias. */
++	if (vita_prof_enabled ())
++		vita_prof_tick (__builtin_return_address (0));
++#endif
+ 	mono_threads_state_poll_with_info (mono_thread_info_current_unchecked ());
+ }
+ 
+@@ -740,9 +756,18 @@
+ #endif
+ }
+ 
++#ifdef __vita__
++/* The timer sampler (src/monovita/vita_prof.c) also raises the poll flag and must
++ * not lower it while a stop-the-world needs it. */
++extern void vita_prof_global_suspend (int active);
++#endif
++
+ void
+ mono_threads_coop_begin_global_suspend (void)
+ {
++#ifdef __vita__
++	vita_prof_global_suspend (1);
++#endif
+ 	if (mono_threads_are_safepoints_enabled ())
+ 		mono_polling_required = 1;
+ }
+@@ -752,6 +777,9 @@
+ {
+ 	if (mono_threads_are_safepoints_enabled ())
+ 		mono_polling_required = 0;
++#ifdef __vita__
++	vita_prof_global_suspend (0);
++#endif
+ }
+ 
+ void
+--- a/mono/tools/offsets-tool/offsets-tool.py
++++ b/mono/tools/offsets-tool/offsets-tool.py
+@@ -126,6 +126,12 @@
+ 			self.target = Target ("TARGET_AMD64", "TARGET_ANDROID", ANDROID_DEFINES)
+ 			self.target_args += ["--target=x86_64---android"]
+ 			self.target_args += ["-I", args.sysroot + "/usr/include/x86_64-linux-android"]
++		elif "armv7-vita-eabihf" == args.abi:
++			require_sysroot (args)
++			self.target = Target ("TARGET_ARM", "TARGET_VITA", ["ARM_FPU_VFP_HARD", "HAVE_ARMV5", "HAVE_ARMV6", "HAVE_ARMV7", "HOST_VITA", "__vita__", "__ARM_EABI__"])
++			self.target_args += ["--target=armv7a-none-eabihf", "-mfloat-abi=hard", "-nostdinc"]
++			self.target_args += ["-isystem", args.sysroot + "/include"]
++			self.target_args += ["-isystem", args.sysroot + "/../lib/gcc/arm-vita-eabi/15.2.0/include"]
+ 		elif "armv7-none-linux-androideabi" == args.abi:
+ 			require_sysroot (args)
+ 			self.target = Target ("TARGET_ARM", "TARGET_ANDROID", ["ARM_FPU_VFP", "HAVE_ARMV5", "HAVE_ARMV6", "HAVE_ARMV7"] + ANDROID_DEFINES)
+@@ -244,8 +250,13 @@
+ 				if d.severity > 2:
+ 					sys.exit (1)
+ 			for c in tu.cursor.walk_preorder():
+-				if c.kind != clang.cindex.CursorKind.STRUCT_DECL and c.kind != clang.cindex.CursorKind.TYPEDEF_DECL:
++				try:
++					kind = c.kind
++				except ValueError:
++					# Cursor kinds newer than these bindings; never a struct/typedef.
+ 					continue
++				if kind != clang.cindex.CursorKind.STRUCT_DECL and kind != clang.cindex.CursorKind.TYPEDEF_DECL:
++					continue
+ 				name = c.spelling
+ 				if c.kind == clang.cindex.CursorKind.TYPEDEF_DECL:
+ 					for c2 in c.get_children ():
+@@ -263,6 +274,8 @@
+ 					if type.get_size () < 0:
+ 						continue
+ 					rtype.size = type.get_size ()
++					# A struct can be reached more than once (typedef and definition).
++					rtype.fields = []
+ 					for child in c.get_children ():
+ 						if child.kind != clang.cindex.CursorKind.FIELD_DECL:
+ 							continue
+--- a/mono/mini/method-to-ir.c
++++ b/mono/mini/method-to-ir.c
+@@ -3810,6 +3810,8 @@
+ 
+ static int inline_limit, llvm_jit_inline_limit, llvm_aot_inline_limit;
+ static gboolean inline_limit_inited;
++
++MonoImage *mono_vita_no_inline_image;
+ 
+ static gboolean
+ mono_method_check_inlining (MonoCompile *cfg, MonoMethod *method)
+@@ -3825,6 +3827,11 @@
+ 	if (cfg->disable_inline)
+ 		return FALSE;
+ 	if (cfg->gsharedvt)
++		return FALSE;
++	/* Celeste Vita: an image built with vita-no-inline-from=<assembly> must not
++	 * embed that assembly's code (the port's shippable compiled hooks never
++	 * contain game code; they call it). */
++	if (cfg->compile_aot && mono_vita_no_inline_image && m_class_get_image (method->klass) == mono_vita_no_inline_image)
+ 		return FALSE;
+ 
+ 	if (cfg->inline_depth > 10)
+@@ -6024,6 +6031,11 @@
+ 	dont_verify |= method->wrapper_type == MONO_WRAPPER_XDOMAIN_INVOKE;
+ 	dont_verify |= method->wrapper_type == MONO_WRAPPER_XDOMAIN_DISPATCH;
+  	dont_verify |= method->wrapper_type == MONO_WRAPPER_MANAGED_TO_NATIVE; /* bug #77896 */
++	/* Celeste Vita: the port's compiled hooks are built against publicized
++	 * copies of the game and FNA and name their private members directly.
++	 * Skipping the access checks for that one assembly is what lets them be
++	 * ordinary (LLVM AOT-compiled) methods instead of DynamicMethods. */
++	dont_verify |= image->assembly_name && !strcmp (image->assembly_name, "CelesteVitaFast");
+ 	dont_verify |= method->wrapper_type == MONO_WRAPPER_COMINTEROP;
+ 	dont_verify |= method->wrapper_type == MONO_WRAPPER_COMINTEROP_INVOKE;
+ 
+--- a/mono/mini/exceptions-arm.c
++++ b/mono/mini/exceptions-arm.c
+@@ -53,6 +53,7 @@
+ gpointer
+ mono_arch_get_restore_context (MonoTrampInfo **info, gboolean aot)
+ {
++	VITA_CODE_WRITE_GUARD ();
+ 	guint8 *code;
+ 	guint8 *start;
+ 	int ctx_reg;
+@@ -105,6 +106,7 @@
+ gpointer
+ mono_arch_get_call_filter (MonoTrampInfo **info, gboolean aot)
+ {
++	VITA_CODE_WRITE_GUARD ();
+ 	guint8 *code;
+ 	guint8* start;
+ 	int ctx_reg;
+@@ -223,6 +225,7 @@
+ static gpointer 
+ get_throw_trampoline (int size, gboolean corlib, gboolean rethrow, gboolean llvm, gboolean resume_unwind, const char *tramp_name, MonoTrampInfo **info, gboolean aot, gboolean preserve_ips)
+ {
++	VITA_CODE_WRITE_GUARD ();
+ 	guint8 *start;
+ 	guint8 *code;
+ 	MonoJumpInfo *ji = NULL;
+@@ -491,8 +494,10 @@
+ 
+ 		for (i = 0; i < 16; ++i)
+ 			regs [i] = new_ctx->regs [i];
+-#ifdef TARGET_IOS
+-		/* On IOS, d8..d15 are callee saved. They are mapped to 8..15 in unwind.c */
++#if defined(TARGET_IOS) || defined(HOST_VITA)
++		/* On IOS, d8..d15 are callee saved. They are mapped to 8..15 in unwind.c.
++		 * Celeste Vita: armhf too -- LLVM-compiled frames keep floats in d8-d15,
++		 * and a catch handler must see its own frame's values, not the thrower's. */
+ 		for (i = 0; i < 8; ++i)
+ 			regs [MONO_MAX_IREGS + i] = *(guint64*)&(new_ctx->fregs [8 + i]);
+ #endif
+@@ -509,7 +514,7 @@
+ 			new_ctx->regs [i] = regs [i];
+ 		new_ctx->pc = regs [ARMREG_LR];
+ 		new_ctx->regs [ARMREG_SP] = (gsize)cfa;
+-#ifdef TARGET_IOS
++#if defined(TARGET_IOS) || defined(HOST_VITA)
+ 		for (i = 0; i < 8; ++i)
+ 			new_ctx->fregs [8 + i] = *(double*)&(regs [MONO_MAX_IREGS + i]);
+ #endif

@@ -1,0 +1,104 @@
+# Reach a death and a respawn, a path this port has only ever exercised by
+# accident (a save recorded Deaths="1" from a run nobody scripted). It leaves
+# Level.Reload, the respawn wipe, the retry cycle's render-target churn and the
+# death sound's effect on voice accounting untested.
+#
+# WRITTEN FROM MEASUREMENT, not from screenshots. Two earlier drafts inferred the
+# geometry from pictures and both failed silently -- the state probe now reports
+# the player's position and speed, which showed what was actually happening:
+#
+#   pos=-64,136 spd=0,0     resumed here
+#   pos=-8,136  spd=90,0    walking right
+#   pos=52,136  spd=17,0    decelerating -- against an obstacle
+#   pos=52,119  spd=0,60    jumping, and landing back at x=52
+#
+# So the character walks right, meets a step at x=52, and my jumps were firing in
+# the GAPS BETWEEN the direction holds -- a jump straight up beside the step
+# rather than over it. Presses here are per-button and independent, so a jump that
+# should carry the character forward must OVERLAP the direction hold. That is the
+# one thing to preserve when editing this file.
+#
+# STATUS: STILL DOES NOT PRODUCE A DEATH. The overlapping jumps work -- the run
+# below clears x=52, reaches x=132 and drops 32px (y 136 -> 168), where it sticks
+# and jumps in place:
+#
+#   pos=-8,136   spd=90,0     walking right
+#   pos=62,116   spd=90,30    over the step, mid-jump
+#   pos=132,148  spd=11,22    dropped to lower ground
+#   pos=132,168  spd=17,0     stuck again, jumping without progressing
+#
+# and deaths stays 1 throughout.
+#
+# RESULT: this works. The climb was the missing piece. One run reached x=386, the
+# room changed to '1', and the character then died repeatedly on real hazards --
+# deaths= climbed 1 to 12 -- with no driver error, no managed exception, audio
+# playing throughout, and the GPU pools showing the same two readings they show at
+# rest. Twelve respawns cause no render-target churn.
+#
+# Note the death counter ACCUMULATES here, where it resets in room 0. Both are
+# Celeste's own behaviour: Level.Reload clears the timer and count only while the
+# run is on its first level with no checkpoint reached, which room 0 is and room 1
+# is not.
+#
+# GEOMETRY, now measured rather than guessed. The probe reports the room's extent:
+#
+#   room='0'  bounds=-48,0+448x180  pos=132,168  spd=17,0
+#
+# So the room runs from x=-48 to x=400 and the character is stuck at x=132 with
+# 268px of it still ahead -- nowhere near an exit. It is on the lowest floor
+# (y=168, room bottom 180) and its jump lifts about 20px, which is why repeated
+# jumps at that spot change nothing: the obstacle is taller than a jump.
+#
+# Celeste's Prologue has climbing, so the input that was missing is GRAB. The holds
+# below add both shoulder buttons alongside the direction, because which one grab
+# is bound to on a pad is not worth another run to determine and an unmapped one
+# costs nothing.
+#
+# HOW TO TELL WHETHER IT WORKED, rather than assuming:
+#   deaths= in the probe line is the game's own counter and is the answer.
+#   pos= says where the character got to; room= says whether it changed screens.
+#   If deaths does not rise, this script is wrong, not the port.
+#
+# <at seconds, from the game's first input poll> <button> <hold seconds>
+
+# Clear the title, pick the save slot, confirm, and let the level load.
+5    a  0.15
+7    a  0.15
+9    a  0.15
+11   a  0.15
+13   a  0.15
+18   a  0.15
+21   a  0.15
+24   a  0.15
+27   a  0.15
+
+# Walk right, jumping while still holding right, to clear the step at x=52.
+34   dpright 14.0
+36   a       0.15
+38   a       0.15
+40   a       0.15
+42   a       0.15
+
+# At the wall near x=132: hold grab and press up, which is how Celeste climbs.
+# Direction is held too, since a climb needs the character pressed against it.
+50   dpright       12.0
+50   rightshoulder 12.0
+50   leftshoulder  12.0
+52   dpup          8.0
+54   a             0.15
+58   a             0.15
+
+# Over the top, keep going right with overlapping jumps to find the next drop.
+64   dpright 12.0
+66   a       0.15
+70   a       0.15
+74   a       0.15
+
+# Then stop: if the character is over a gap, this is the death, and the respawn
+# runs unattended.
+80   dpright 6.0
+
+# Afterwards, prove the level is still playable.
+100  dpright 8.0
+102  a       0.15
+106  a       0.15

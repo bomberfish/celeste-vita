@@ -1,0 +1,46 @@
+Subject: configure: allow a runtime-only cross build to skip submodule cloning
+
+configure.ac's final actions run scripts/update_submodules.sh, which does a
+recursive `git submodule update --init` over everything in external/. For this
+port that is several gigabytes -- llvm-project, boringssl, aspnetwebstack,
+roslyn-binaries, corefx -- fetched over the network and then discarded, because
+a build configured
+
+    --disable-mcs-build --disable-libraries --disable-btls --disable-llvm
+    --disable-boehm
+
+uses none of it. On a first run it dominates the wall-clock time of the whole
+build and it is the reason a fresh checkout appeared to hang.
+
+The only pre-existing escape hatch is --with-core=only, which also switches the
+build into netcore mode -- not what we want, since we need the net_4_x profile
+for Celeste's mscorlib 4.0.0.0 reference.
+
+So gate it on an environment variable instead. Default behaviour is unchanged;
+scripts/build-mono.sh sets MONO_SKIP_SUBMODULE_UPDATE=yes.
+
+diff --git a/configure.ac b/configure.ac
+index 19b20127..0e4f83d6 100644
+--- a/configure.ac
++++ b/configure.ac
+@@ -6776,7 +6818,18 @@ AC_SUBST(LDFLAGS)
+ AC_SUBST(ZLIB_CFLAGS)
+ 
+ # Update all submodules recursively to ensure everything is checked out
+-if test "x$with_core" != "xonly"; then
++#
++# MONO_SKIP_SUBMODULE_UPDATE lets a runtime-only cross build opt out. Every
++# submodule under external/ exists for the managed class libraries, BoringTLS or
++# LLVM; a build configured --disable-mcs-build --disable-libraries
++# --disable-btls --disable-llvm --disable-boehm needs none of them. Cloning them
++# anyway pulls llvm-project, boringssl, aspnetwebstack and roslyn-binaries --
++# several gigabytes, over a slow network, to be discarded.
++#
++# There is no configure flag for this: the only existing escape hatch is
++# --with-core=only, which also switches the whole build into netcore mode and is
++# not what we want.
++if test "x$with_core" != "xonly" -a "x$MONO_SKIP_SUBMODULE_UPDATE" != "xyes"; then
+ 	(cd $srcdir && scripts/update_submodules.sh)
+ fi
+ 
+

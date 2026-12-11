@@ -1,0 +1,24 @@
+--- a/mono/utils/mono-mmap.c
++++ b/mono/utils/mono-mmap.c
+@@ -765,6 +765,21 @@
+ void*
+ mono_valloc_aligned (size_t size, size_t alignment, int flags, MonoMemAccountType type)
+ {
++#ifdef HOST_VITA
++	/* Vita memblocks cannot release alignment padding independently. */
++	if (!(flags & (MONO_MMAP_EXEC | MONO_MMAP_FIXED))) {
++		void *ptr;
++		if (!mono_valloc_can_alloc (size))
++			return NULL;
++		BEGIN_CRITICAL_SECTION;
++		ptr = vita_mmap_aligned (size, alignment, prot_from_flags (flags));
++		END_CRITICAL_SECTION;
++		if (ptr == MAP_FAILED)
++			return NULL;
++		mono_account_mem (type, (ssize_t) size);
++		return ptr;
++	}
++#endif
+ 	/* Allocate twice the memory to be able to put the block on an aligned address */
+ 	char *mem = (char *) mono_valloc (NULL, size + alignment, flags, type);
+ 	char *aligned;

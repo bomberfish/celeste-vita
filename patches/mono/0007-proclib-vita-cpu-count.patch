@@ -1,0 +1,55 @@
+Subject: mono-proclib: report the Vita's 3 usable cores from mono_cpu_count
+
+mono_cpu_count() tries sched_getaffinity, then sysconf(_SC_NPROCESSORS_ONLN),
+then sysctl(HW_NCPU), and falls through to `return 1`. None of the three exists
+on arm-vita-eabi, so the fallthrough is what runs.
+
+Returning 1 does not fail visibly -- which is what makes it worth patching. Mono
+uses this value to size the threadpool and to decide how many SGen marking
+workers to start, so the runtime would quietly restrict itself to a single core
+on a machine that has three available and only 444 MHz per core.
+
+The Vita has four Cortex-A9 cores, three of which user code may run on; the
+fourth is reserved for the system. vitasdk states this directly:
+
+    psp2/kernel/cpu.h:22
+    #define SCE_KERNEL_CPU_MASK_USER_ALL \
+        (SCE_KERNEL_CPU_MASK_USER_0 | SCE_KERNEL_CPU_MASK_USER_1 | \
+         SCE_KERNEL_CPU_MASK_USER_2)
+
+with SCE_KERNEL_CPU_MASK_SYSTEM listed separately as "system-reserved core".
+
+This is fixed hardware, not something to probe, so the constant is exact rather
+than a heuristic. Placed just before the existing fallthrough so every real
+probe still takes precedence if a future SDK gains one.
+diff --git a/mono/utils/mono-proclib.c b/mono/utils/mono-proclib.c
+index 423ee108..0c616d2c 100644
+--- a/mono/utils/mono-proclib.c
++++ b/mono/utils/mono-proclib.c
+@@ -875,6 +875,26 @@ mono_cpu_count (void)
+ 		if (sysctl (mib, 2, &count, &len, NULL, 0) == 0)
+ 			return count;
+ 	}
++#endif
++#ifdef HOST_VITA
++	/*
++	 * The PS Vita has four Cortex-A9 cores, of which three are available to
++	 * user code; the fourth is reserved for the system. vitasdk spells this as
++	 *
++	 *   SCE_KERNEL_CPU_MASK_USER_ALL =
++	 *       SCE_KERNEL_CPU_MASK_USER_0 | _USER_1 | _USER_2
++	 *
++	 * with SCE_KERNEL_CPU_MASK_SYSTEM separate (psp2/kernel/cpu.h:19-23).
++	 *
++	 * Every probe above is unavailable here -- no sched_getaffinity, no
++	 * sysconf, no sysctl -- so without this the function silently falls
++	 * through to `return 1`. That is not a crash, which is what makes it
++	 * dangerous: Mono would size the threadpool for one core and disable
++	 * SGen's concurrent marking, on a 444 MHz machine that needs all three.
++	 * The count is fixed hardware, so returning it directly is exact rather
++	 * than a heuristic.
++	 */
++	return 3;
+ #endif
+ 	/* FIXME: warn */
+ 	return 1;

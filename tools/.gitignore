@@ -1,0 +1,7 @@
+# Host build products of the packaging tools. Never committed: atlasconv is
+# built on demand by package.py (or by hand with
+#   cc -O2 -std=c99 -o atlasconv atlasconv/atlasconv.c -lm
+# ) and its output is machine-specific.
+.build/
+__pycache__/
+*.pyc

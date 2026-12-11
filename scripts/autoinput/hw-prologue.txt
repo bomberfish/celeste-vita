@@ -1,0 +1,75 @@
+# Hardware-timed: reach a level and play it, for a frame-cost measurement.
+#
+# The existing prologue-soak.txt is EMULATOR-timed -- its taps land at t=5..27s,
+# which on a console is still inside the load (DONE LOADING is ~73s wall, and t=0
+# is the game's first input poll at ~23s wall, so the title screen appears around
+# t=50s). Every one of those presses would arrive before there was a menu to
+# receive it. Hence this file: same idea, timings that match the device.
+#
+# Taps are spaced and repeated because the menu depth from title to level is not
+# known precisely from here (title -> file select -> confirm), and an extra A on
+# an already-dismissed screen is harmless.
+#
+# <at seconds, from the game's first input poll> <button> <hold seconds>
+
+70   a  0.15
+73   a  0.15
+76   a  0.15
+79   a  0.15
+82   a  0.15
+85   a  0.15
+88   a  0.15
+91   a  0.15
+94   a  0.15
+97   a  0.15
+
+# Walk right, jump twice, walk left -- an 8s cycle, repeated so the profile has
+# many seconds of a level actually moving rather than a paused first frame.
+112  dpright 3.0
+113  a       0.12
+115  a       0.12
+116  dpleft  2.5
+120  dpright 3.0
+121  a       0.12
+123  a       0.12
+124  dpleft  2.5
+128  dpright 3.0
+129  a       0.12
+131  a       0.12
+132  dpleft  2.5
+136  dpright 3.0
+137  a       0.12
+139  a       0.12
+140  dpleft  2.5
+144  dpright 3.0
+145  a       0.12
+147  a       0.12
+148  dpleft  2.5
+152  dpright 3.0
+153  a       0.12
+155  a       0.12
+156  dpleft  2.5
+160  dpright 3.0
+161  a       0.12
+163  a       0.12
+164  dpleft  2.5
+168  dpright 3.0
+169  a       0.12
+171  a       0.12
+172  dpleft  2.5
+176  dpright 3.0
+177  a       0.12
+179  a       0.12
+180  dpleft  2.5
+184  dpright 3.0
+185  a       0.12
+187  a       0.12
+188  dpleft  2.5
+192  dpright 3.0
+193  a       0.12
+195  a       0.12
+196  dpleft  2.5
+200  dpright 3.0
+201  a       0.12
+203  a       0.12
+204  dpleft  2.5

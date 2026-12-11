@@ -1,0 +1,62 @@
+diff --git a/mono/metadata/w32process-unix.c b/mono/metadata/w32process-unix.c
+index 5bbad713..3e272638 100644
+--- a/mono/metadata/w32process-unix.c
++++ b/mono/metadata/w32process-unix.c
+@@ -1979,6 +1979,11 @@ free_strings:
+ #endif // defined (HAVE_FORK) && defined (HAVE_EXECVE)
+ }
+ 
++#ifdef __vita__
++/* Provided by the port, not by Mono: src/monovita/mono_boot.c. */
++extern void monovita_logf (const char *fmt, ...);
++#endif
++
+ MonoBoolean
+ ves_icall_System_Diagnostics_Process_ShellExecuteEx_internal (MonoW32ProcessStartInfoHandle proc_start_info, MonoW32ProcessInfo *process_info, MonoError *error)
+ {
+@@ -1988,6 +1993,45 @@ ves_icall_System_Diagnostics_Process_ShellExecuteEx_internal (MonoW32ProcessStar
+ 	gboolean ret;
+ 	gboolean handler_needswait = FALSE;
+ 
++#ifdef __vita__
++	/* There is no shell to hand a file to, and saying so is fatal.
++	 *
++	 * This is Process.Start's "open this in whatever views it" path. The console
++	 * has no file associations, no browser and no xdg-open, so the honest answer
++	 * is failure -- but the caller cannot survive one. Celeste writes its crash
++	 * report and then calls Monocle.ErrorLog.Open() to show it to the player,
++	 * from Monocle.Engine.RunWithLogging, which is the outermost managed frame.
++	 * The Win32Exception thrown for the missing handler is therefore unhandled,
++	 * and the runtime takes the whole process down through
++	 * mono_unhandled_exception_internal -- reached, on a device, as
++	 * "FATAL * Assertion: should not be reached at exception.c:1299". So the
++	 * first exception is what the player needs to see and the second one is what
++	 * they actually get.
++	 *
++	 * Report success and do nothing. The request cannot be honoured and the API
++	 * has no way to say "acknowledged, but there is nothing to show" -- and a
++	 * courtesy the platform cannot perform is not worth a crash. It is logged
++	 * rather than swallowed, so the launcher log still records that the game
++	 * asked; on this port the file it wanted to show is beside that log anyway.
++	 *
++	 * Both invalid handle values are safe here: SafeProcessHandle derives from
++	 * SafeHandleZeroOrMinusOneIsInvalid, so the Process the managed side builds
++	 * around this will not try to close it.
++	 */
++	{
++		gchar *what = coop.filename
++			? g_utf16_to_utf8 (coop.filename, -1, NULL, NULL, NULL)
++			: NULL;
++		monovita_logf ("monovita: shell-execute ignored (no viewer on this "
++		               "platform): %s", what ? what : "<none>");
++		g_free (what);
++	}
++	process_info->process_handle = INVALID_HANDLE_VALUE;
++	process_info->pid = 0;
++	mono_createprocess_coop_cleanup (&coop);
++	return TRUE;
++#endif
++
+ 	if (!coop.filename) {
+ 		/* w2k returns TRUE for this, for some reason. */
+ 		ret = TRUE;

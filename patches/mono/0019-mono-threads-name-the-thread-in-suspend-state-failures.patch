@@ -1,0 +1,74 @@
+diff --git a/mono/utils/mono-threads.c b/mono/utils/mono-threads.c
+index 7df25cd4..2ef975cb 100644
+--- a/mono/utils/mono-threads.c
++++ b/mono/utils/mono-threads.c
+@@ -1456,6 +1456,16 @@ mono_thread_info_suspend_unlock (void)
+ /* Return the suspend state for the current thread.  Note: the thread must be
+  * already suspended in order for this function to be callable.
+  */
++#ifdef __vita__
++/* Provided by the port, not by Mono: src/monovita/mono_boot.c and
++ * src/monovita/vita_thread.c. Declared here rather than via a header so this file
++ * keeps compiling in a plain Mono tree. */
++extern void monovita_logf (const char *fmt, ...);
++extern int         vita_thread_mark_of_pthread (pthread_t tid);
++extern const char *vita_thread_mark_name (int code);
++extern int         vita_thread_fault_on_suspend_failure (void);
++#endif
++
+ MonoThreadUnwindState*
+ mono_thread_info_get_suspend_state (MonoThreadInfo *info)
+ {
+@@ -1483,6 +1493,52 @@ STATE_ASYNC_SUSPEND_REQUESTED
+ STATE_BLOCKING: All those are invalid suspend states.
+ STATE_BLOCKING_SUSPEND_REQUESTED: Invalid if we're preemptively suspending blocking threads.
+ */
++#ifdef __vita__
++	/* Name the thread, and say whether it is this one.
++	 *
++	 * This assertion is reachable on the Vita and has been hit during Celeste's
++	 * asset load: a thread that stop-the-world believed it had suspended was
++	 * still in ASYNC_SUSPEND_REQUESTED. Under this port's full-cooperative
++	 * suspend policy that is a legitimate intermediate state which the thread
++	 * leaves at its next poll point, so the question is always WHICH thread
++	 * failed to reach one -- and a bare pointer answers nothing on a console with
++	 * no debugger and no thread list.
++	 *
++	 * The port records every named thread's pthread identity for exactly this
++	 * (src/monovita/vita_thread.c), so the name is available here. Named
++	 * separately from the message below rather than folded into it, because
++	 * g_error does not return and a truncated format would lose the tid too.
++	 *
++	 * suspend_done is deliberately not reported: it lives in the client half of
++	 * the thread info, which mono/utils sits below and cannot see. */
++	{
++		char tname[64];
++		size_t tn = mono_native_thread_get_name (mono_thread_info_get_tid (info),
++		                                         tname, sizeof (tname));
++		const char *doing = vita_thread_mark_name (
++			vita_thread_mark_of_pthread (mono_thread_info_get_tid (info)));
++		monovita_logf ("monovita: suspend-state failure on thread %p ('%s')%s, "
++		         "state %s, doing: %s",
++		         mono_thread_info_get_tid (info),
++		         tn ? tname : "<unnamed>",
++		         info == mono_thread_info_current () ? " [the current thread]" : "",
++		         mono_thread_state_name (cur_state),
++		         doing ? doing : "nothing the port marks");
++
++		/* Optionally fault rather than abort, so the coredump records every
++		 * thread's registers -- the stuck thread's PC is the one thing still
++		 * missing and an abort does not keep it. Opt-in; see
++		 * vita_thread_set_fault_on_suspend_failure. The g_error below is not
++		 * reached in that case, and loses nothing: the line just logged carries
++		 * the same thread and state it would have printed. */
++		if (vita_thread_fault_on_suspend_failure ()) {
++			monovita_logf ("monovita: faulting on purpose so the coredump keeps "
++			               "every thread's registers; symbolise with "
++			               "scripts/vita-crash.py");
++			*(volatile int *) 0 = 0xDEAD;
++		}
++	}
++#endif
+ 	g_error ("Cannot read suspend state when target %p is in the %s state", mono_thread_info_get_tid (info), mono_thread_state_name (cur_state));
+ }
+ 

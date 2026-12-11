@@ -1,0 +1,40 @@
+# Build output and fetched dependencies
+build/
+build-*/
+dist/
+work/
+ext/mono/
+ext/FNA3D/
+ext/FNA/
+ext/assetprep/
+ref-celeste-wasm/
+*.velf
+*.self
+*.vpk
+
+# Compiled .NET assemblies. Test fixtures under tools/tests/ are built from
+# the game's own Celeste.exe and FNA.dll, which must never be committed;
+# tools/publicize/publicize.exe is rebuilt by scripts/build-aot.sh.
+*.exe
+*.dll
+
+# Host tools fetched or built locally (e.g. psvpfsparser)
+tools/host/
+
+# Effect bytecode extracted from the player's own FNA.dll while dumping shaders.
+# It is their file, not ours, and must never end up in a commit.
+Microsoft.Xna.Framework.Graphics.Effect.Resources.*.fxb
+*.fxb
+
+# Vorbis setup packets (codebooks) extracted from the player's own FMOD library
+# so FSB5 samples can be decoded. They are FMOD's, not ours, and they must never
+# end up in a commit regardless of which --out the packager wrote them to.
+fmod_vorbis_setup.bin
+*.fvvs
+
+# OS and editor junk
+.DS_Store
+__pycache__/
+*.pyc
+*.swp
+*~

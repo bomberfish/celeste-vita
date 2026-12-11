@@ -1,0 +1,27 @@
+# Use scene 6|0|boss-00|boss-02. Pattern 2 alternates beams and shots.
+# Move after the entry wipe to activate attacks; periodic jumps and short
+# steps exercise avoidance and restart attacks after a death. Use 40 windows.
+5 dpright 0.20
+6.2 a 0.25
+9 a 0.25
+13 dpright 0.15
+14.2 a 0.25
+17 a 0.25
+21 dpright 0.15
+22.2 a 0.25
+25 a 0.25
+29 dpright 0.15
+30.2 a 0.25
+33 a 0.25
+37 dpright 0.15
+38.2 a 0.25
+41 a 0.25
+45 dpright 0.15
+46.2 a 0.25
+49 a 0.25
+53 dpright 0.15
+54.2 a 0.25
+57 a 0.25
+61 dpright 0.15
+62.2 a 0.25
+65 a 0.25

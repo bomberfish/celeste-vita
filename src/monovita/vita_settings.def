@@ -1,0 +1,22 @@
+# Graphics settings, callable from managed code.
+#
+# The in-game menu (CelesteVita.GraphicsMenu) P/Invokes these to toggle effects and
+# set render resolutions. Listed here so gen_pinvoke.py emits them into monovita's
+# static symbol table -- there is no dlopen on this platform, so a symbol that is
+# not in the table cannot be found at runtime and the DllImport fails with a
+# missing-entrypoint error rather than anything informative.
+module __Internal
+vita_settings_set_effect
+vita_settings_get_effect
+vita_settings_set_scale
+vita_settings_get_scale
+vita_settings_save
+vita_settings_set_preset
+vita_settings_get_preset
+vita_settings_circle_confirm
+GXM_SetTargetRole
+GXM_SetTextureHalfScale
+vita_lifecycle_open_livearea
+vita_pathfinder_abi
+vita_pathfinder_search
+vita_managed_prof_frame

@@ -1,0 +1,70 @@
+Subject: networking-posix: define fetch_protocol when getprotobyname is absent
+
+mono/utils/networking-posix.c defines fetch_protocol() twice --
+
+    #if defined(__linux__) && defined(HAVE_GETPROTOBYNAME_R)
+    #elif HAVE_GETPROTOBYNAME
+
+-- but its three callers, mono_networking_get_{tcp,ip,ipv6}_protocol(), are not
+guarded at all. On a platform with neither function the file therefore does not
+compile:
+
+    mono/utils/networking-posix.c:183:16: error: implicit declaration of
+                                         function 'fetch_protocol'
+
+vitasdk's newlib ships <netdb.h> (so HAVE_NETDB_H is correctly yes) but declares
+no getprotobyname, which is how the Vita reaches this. It is a latent upstream
+bug rather than anything Vita-specific.
+
+Adding the missing #else arm is smaller than guarding three call sites, and it
+is not a functional compromise: the callers pass 6, 0 and 41 as their defaults,
+which are IPPROTO_TCP, IPPROTO_IP and IPPROTO_IPV6. Those values are assigned by
+IANA and are identical everywhere; the getprotobyname lookup only rediscovers
+them from /etc/protocols.
+
+Note this code is not reachable in the Celeste build (sockets are disabled via
+--enable-minimal=sockets, so mono/metadata/w32socket.c is excluded), but the
+translation unit is compiled unconditionally by mono/utils/Makefile.am.
+diff --git a/mono/utils/networking-posix.c b/mono/utils/networking-posix.c
+index e307a728..ea28ac3b 100644
+--- a/mono/utils/networking-posix.c
++++ b/mono/utils/networking-posix.c
+@@ -174,6 +174,38 @@ fetch_protocol (const char *proto_name, int *cache, int *proto, int default_val)
+ 	return *proto;
+ }
+ 
++#else
++
++/*
++ * Neither getprotobyname_r nor getprotobyname.
++ *
++ * fetch_protocol() has only the two definitions above, yet its three callers
++ * below are unguarded, so on a platform with neither the file does not
++ * compile at all:
++ *
++ *   networking-posix.c:183:16: error: implicit declaration of function
++ *                              'fetch_protocol'
++ *
++ * vitasdk's newlib ships <netdb.h> but declares no getprotobyname, which is
++ * how the PS Vita gets here. Supplying the missing definition is smaller and
++ * safer than guarding three call sites.
++ *
++ * Returning default_val is not a degradation. The callers want IPPROTO_TCP,
++ * IPPROTO_IP and IPPROTO_IPV6 and pass 6, 0 and 41 respectively; those numbers
++ * are assigned by IANA and are the same on every platform. Looking them up in
++ * /etc/protocols is only a way of rediscovering constants.
++ */
++static int
++fetch_protocol (const char *proto_name, int *cache, int *proto, int default_val)
++{
++	(void) proto_name;
++	if (!*cache) {
++		*proto = default_val;
++		*cache = 1;
++	}
++	return *proto;
++}
++
+ #endif
+ 
+ int

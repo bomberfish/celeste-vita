@@ -1,0 +1,34 @@
+diff --git a/mono/mini/driver.c b/mono/mini/driver.c
+index cd458629..22b96651 100644
+--- a/mono/mini/driver.c
++++ b/mono/mini/driver.c
+@@ -2982,6 +2982,29 @@ mono_runtime_set_execution_mode (int mode)
+ 	mono_runtime_set_execution_mode_full (mode, TRUE);
+ }
+ 
++#ifdef __vita__
++/* Select the interpreter from an embedder, which is otherwise impossible.
++ *
++ * This port embeds the runtime; it never runs mono_main, so the driver's argument
++ * loop -- the only place "--interpreter" is understood -- never executes. Passing
++ * that string to mono_jit_parse_options instead does not work: the option is not a
++ * runtime option, the parser rejects it, and the process exits. That is exactly what
++ * happened on hardware, silently, at "stage: engine selection".
++ *
++ * mono_jit_set_aot_mode is public and reaches the same setter, but it also assigns
++ * mono_aot_mode, which the driver's --interpreter path deliberately does not do;
++ * this port is not AOT and must not claim to be. So expose the setter itself rather
++ * than borrow an AOT entry point for a non-AOT purpose.
++ *
++ * MONO_EE_MODE_INTERP lives in mini-runtime.h, an internal header, so the value is
++ * resolved here rather than at the call site. */
++void
++mono_vita_use_interpreter (void)
++{
++	mono_runtime_set_execution_mode (MONO_EE_MODE_INTERP);
++}
++#endif
++
+ /**
+  * mono_jit_set_aot_mode:
+  */

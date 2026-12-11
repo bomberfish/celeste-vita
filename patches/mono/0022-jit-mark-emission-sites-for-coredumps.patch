@@ -1,0 +1,88 @@
+diff --git a/mono/mini/mini-trampolines.c b/mono/mini/mini-trampolines.c
+index 3d507bfc..a7ef9f08 100644
+--- a/mono/mini/mini-trampolines.c
++++ b/mono/mini/mini-trampolines.c
+@@ -1321,6 +1321,11 @@ mono_get_trampoline_code (MonoTrampolineType tramp_type)
+ 	return mono_trampoline_code [tramp_type];
+ }
+ 
++#ifdef __vita__
++extern void vita_thread_mark (int code);
++#define VITA_TRAMP_MARK 4          /* VITA_THREAD_MARK_TRAMPOLINE */
++#endif
++
+ gpointer
+ mono_create_specific_trampoline (gpointer arg1, MonoTrampolineType tramp_type, MonoDomain *domain, guint32 *code_len)
+ {
+@@ -1330,7 +1335,14 @@ mono_create_specific_trampoline (gpointer arg1, MonoTrampolineType tramp_type, M
+ 	if (mono_aot_only)
+ 		code = mono_aot_create_specific_trampoline (arg1, tramp_type, domain, &len);
+ 	else
++#ifdef __vita__
++		/* Same reasoning as mini.c: the only call site, so the mark cannot leak. */
++		vita_thread_mark (VITA_TRAMP_MARK);
++#endif
+ 		code = mono_arch_create_specific_trampoline (arg1, tramp_type, domain, &len);
++#ifdef __vita__
++		vita_thread_mark (0);
++#endif
+ 	mono_lldb_save_specific_trampoline_info (arg1, tramp_type, domain, code, len);
+ 	if (code_len)
+ 		*code_len = len;
+diff --git a/mono/mini/mini.c b/mono/mini/mini.c
+index 10d5efb7..d5bb7ea3 100644
+--- a/mono/mini/mini.c
++++ b/mono/mini/mini.c
+@@ -3081,6 +3081,11 @@ is_simd_supported (MonoCompile *cfg)
+  * Returns: a MonoCompile* pointer. Caller must check the exception_type
+  * field in the returned struct to see if compilation succeded.
+  */
++#ifdef __vita__
++extern void vita_thread_mark (int code);
++#define VITA_JIT_MARK 3            /* VITA_THREAD_MARK_JIT_COMPILE */
++#endif
++
+ MonoCompile*
+ mini_method_compile (MonoMethod *method, guint32 opts, MonoDomain *domain, JitFlags flags, int parts, int aot_method_index)
+ {
+@@ -4068,7 +4073,19 @@ mono_jit_compile_method_inner (MonoMethod *method, MonoDomain *target_domain, in
+ 	error_init (error);
+ 
+ 	start = mono_time_track_start ();
++#ifdef __vita__
++	/* Mark around the call, not inside the callee.
++	 *
++	 * A mark must mean "currently inside" to be worth anything, which means clearing
++	 * it on exit -- and mini_method_compile has many return paths, where one missed
++	 * exit leaves a stale mark and silently poisons the measurement. This is its only
++	 * call site, so set and clear sit two lines apart and no path can escape them. */
++	vita_thread_mark (VITA_JIT_MARK);
++#endif
+ 	cfg = mini_method_compile (method, opt, target_domain, JIT_FLAG_RUN_CCTORS, 0, -1);
++#ifdef __vita__
++	vita_thread_mark (0);
++#endif
+ 	gint64 jit_time = 0.0;
+ 	mono_time_track_end (&jit_time, start);
+ 	UnlockedAdd64 (&mono_jit_stats.jit_time, jit_time);
+diff --git a/mono/mini/tramp-arm.c b/mono/mini/tramp-arm.c
+index e9eb94ba..ba387064 100644
+--- a/mono/mini/tramp-arm.c
++++ b/mono/mini/tramp-arm.c
+@@ -444,6 +444,16 @@ mono_arch_create_generic_trampoline (MonoTrampolineType tramp_type, MonoTrampInf
+ 
+ #define SPEC_TRAMP_SIZE 24
+ 
++#ifdef __vita__
++/* Provided by the port (src/monovita/vita_thread.c) and by mono_boot.c.
++ *
++ * This platform has no signal delivery, so mono_dump_native_crash_info never fires and
++ * a psp2 coredump flags no faulting thread -- every frame in a dump is only "where that
++ * thread happened to be". The only way to learn where the process actually dies is to
++ * say so on the way in and read the last line of the log. */
++extern void vita_thread_mark (int code);
++#define VITA_TRAMP_MARK 4          /* VITA_THREAD_MARK_TRAMPOLINE */
++#endif
+ gpointer
+ mono_arch_create_specific_trampoline (gpointer arg1, MonoTrampolineType tramp_type, MonoDomain *domain, guint32 *code_len)
+ {

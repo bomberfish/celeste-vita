@@ -1,0 +1,82 @@
+Subject: configure: recognise arm-vita-eabi as a host and target
+
+Mono 6.12's configure.ac dispatches on $host twice: once to pick platform
+traits (the case at configure.ac:139) and once to map the triple onto $TARGET
+(the case at configure.ac:4460). arm-vita-eabi matches nothing in either.
+
+The first miss is survivable -- it falls through to `*)`, which only warns.
+The second is fatal: $TARGET stays empty, so the `case "$TARGET"` block below
+matches nothing, TARGET_ARM is never defined, mini-arm.c is never compiled,
+and the runtime ends up configured for no architecture at all. $TARGET cannot
+be injected from the command line or the config cache, so this genuinely
+cannot be done from outside the tree.
+
+Both hunks are purely additive: no existing platform changes behaviour.
+
+The reasoning for each setting is in the dnl comments, because that is where
+someone debugging a configure run will look. The one worth repeating: we do not
+claim to be Linux. host_linux=yes would make several later checks pass, and
+would also switch on use_sigposix, -D_GNU_SOURCE and the /proc-based code
+paths, none of which exist here. Being an unknown platform and filling the gaps
+explicitly produces failures at the point of the real problem.
+
+diff --git a/configure.ac b/configure.ac
+index 19b20127..0e4f83d6 100644
+--- a/configure.ac
++++ b/configure.ac
+@@ -545,6 +545,30 @@ case "$host" in
+ 		RID="aix-ppc64"
+ 		CORETARGETS="-p:TargetsUnix=true"
+ 		;;
++	arm*-vita*)
++		dnl Sony PlayStation Vita, built with vitasdk + newlib.
++		dnl
++		dnl Deliberately NOT host_linux=yes. That would be convenient
++		dnl (several later checks would "just work") but it also turns on
++		dnl use_sigposix, -D_GNU_SOURCE and the /proc-based code paths,
++		dnl none of which exist here. newlib for arm-vita-eabi does not
++		dnl define _POSIX_VERSION, ships no <sys/mman.h> and no
++		dnl <dlfcn.h>, and has no fork/exec and no usable signal
++		dnl delivery. pthreads DO exist and are used.
++		AC_DEFINE(HOST_VITA, 1, [Host Platform is PlayStation Vita])
++		AC_DEFINE(TARGET_VITA, 1, [Target Platform is PlayStation Vita])
++		dnl No signals, so no alternate signal stack and no SIGSEGV-based
++		dnl stack-overflow guard page.
++		with_sigaltstack=no
++		dnl Mono's inline fast-TLS reads the thread pointer at a fixed
++		dnl ABI offset; vitasdk's pthread makes no such promise. Use the
++		dnl portable pthread_getspecific path.
++		with_tls=pthread
++		dnl A memblock cannot be partially freed (see
++		dnl src/monovita/vita_mmap.c), so do not let SGen rely on it.
++		disable_munmap=yes
++		CORETARGETS="-p:TargetsUnix=true"
++		;;
+ 	*)
+ 		AC_MSG_WARN([*** Please add $host to configure.ac checks!])
+ 		;;
+@@ -4562,6 +4586,24 @@ case "$host" in
+ 			;;
+ 		esac
+ 		;;
++	arm*-vita*)
++		dnl Cortex-A9: armv7-a, VFPv3-D16 + NEON, hard-float EABI.
++		dnl
++		dnl THIS is the hunk that actually makes TARGET_ARM get defined,
++		dnl and therefore the one that makes a JIT possible at all. With
++		dnl no match here $TARGET stays empty, the case "$TARGET" block
++		dnl below matches nothing, mini-arm.c is never compiled, and the
++		dnl runtime is configured for no architecture.
++		dnl
++		dnl AOT_SUPPORTED is left unset on purpose: this is a
++		dnl JIT + interpreter runtime, and claiming AOT would enable
++		dnl code paths and an aot-compiler build that have never been
++		dnl exercised on this platform.
++		TARGET=ARM;
++		arch_target=arm;
++		ACCESS_UNALIGNED="no"
++		CPPFLAGS="$CPPFLAGS -D__ARM_EABI__"
++		;;
+ 	arm*-netbsd*-eabi*)
+ 		TARGET=ARM;
+ 		arch_target=arm;

@@ -1,0 +1,163 @@
+# Resume the saved file and play the Prologue for five minutes, walking and
+# jumping so the game is doing work rather than idling. The memory trace samples
+# every 600 frames, so this gives about thirty samples -- enough to see whether
+# anything grows per-frame, which is the leak shape that would only bite a player
+# on hardware, where there is no headroom to absorb it.
+#
+# 145 presses. The parser held only 64 until MAX_PRESSES was raised, so a run of
+# this script made before that fix went quiet after t=141s and its later samples
+# describe an idle level. The port now warns when it truncates; check for
+# "autoinput: TRUNCATED" before trusting a long run.
+#
+# The opening taps clear the title screen, pick the save slot and confirm; the
+# repeating block from t=34 is walk-right, two jumps, walk-left, on an 8-second
+# cycle.
+#
+# <at seconds, from the game's first input poll> <button> <hold seconds>
+
+5   a  0.15
+7   a  0.15
+9   a  0.15
+11   a  0.15
+13   a  0.15
+18   a  0.15
+21   a  0.15
+24   a  0.15
+27   a  0.15
+
+34  dpright 6.0
+35  a       0.12
+37  a       0.12
+39  dpleft  2.0
+42  dpright 6.0
+43  a       0.12
+45  a       0.12
+47  dpleft  2.0
+50  dpright 6.0
+51  a       0.12
+53  a       0.12
+55  dpleft  2.0
+58  dpright 6.0
+59  a       0.12
+61  a       0.12
+63  dpleft  2.0
+66  dpright 6.0
+67  a       0.12
+69  a       0.12
+71  dpleft  2.0
+74  dpright 6.0
+75  a       0.12
+77  a       0.12
+79  dpleft  2.0
+82  dpright 6.0
+83  a       0.12
+85  a       0.12
+87  dpleft  2.0
+90  dpright 6.0
+91  a       0.12
+93  a       0.12
+95  dpleft  2.0
+98  dpright 6.0
+99  a       0.12
+101  a       0.12
+103  dpleft  2.0
+106  dpright 6.0
+107  a       0.12
+109  a       0.12
+111  dpleft  2.0
+114  dpright 6.0
+115  a       0.12
+117  a       0.12
+119  dpleft  2.0
+122  dpright 6.0
+123  a       0.12
+125  a       0.12
+127  dpleft  2.0
+130  dpright 6.0
+131  a       0.12
+133  a       0.12
+135  dpleft  2.0
+138  dpright 6.0
+139  a       0.12
+141  a       0.12
+143  dpleft  2.0
+146  dpright 6.0
+147  a       0.12
+149  a       0.12
+151  dpleft  2.0
+154  dpright 6.0
+155  a       0.12
+157  a       0.12
+159  dpleft  2.0
+162  dpright 6.0
+163  a       0.12
+165  a       0.12
+167  dpleft  2.0
+170  dpright 6.0
+171  a       0.12
+173  a       0.12
+175  dpleft  2.0
+178  dpright 6.0
+179  a       0.12
+181  a       0.12
+183  dpleft  2.0
+186  dpright 6.0
+187  a       0.12
+189  a       0.12
+191  dpleft  2.0
+194  dpright 6.0
+195  a       0.12
+197  a       0.12
+199  dpleft  2.0
+202  dpright 6.0
+203  a       0.12
+205  a       0.12
+207  dpleft  2.0
+210  dpright 6.0
+211  a       0.12
+213  a       0.12
+215  dpleft  2.0
+218  dpright 6.0
+219  a       0.12
+221  a       0.12
+223  dpleft  2.0
+226  dpright 6.0
+227  a       0.12
+229  a       0.12
+231  dpleft  2.0
+234  dpright 6.0
+235  a       0.12
+237  a       0.12
+239  dpleft  2.0
+242  dpright 6.0
+243  a       0.12
+245  a       0.12
+247  dpleft  2.0
+250  dpright 6.0
+251  a       0.12
+253  a       0.12
+255  dpleft  2.0
+258  dpright 6.0
+259  a       0.12
+261  a       0.12
+263  dpleft  2.0
+266  dpright 6.0
+267  a       0.12
+269  a       0.12
+271  dpleft  2.0
+274  dpright 6.0
+275  a       0.12
+277  a       0.12
+279  dpleft  2.0
+282  dpright 6.0
+283  a       0.12
+285  a       0.12
+287  dpleft  2.0
+290  dpright 6.0
+291  a       0.12
+293  a       0.12
+295  dpleft  2.0
+298  dpright 6.0
+299  a       0.12
+301  a       0.12
+303  dpleft  2.0

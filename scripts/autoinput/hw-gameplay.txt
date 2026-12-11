@@ -1,0 +1,175 @@
+# Reach gameplay, tolerant of how long loading takes.
+#
+# WHY THE TAP WINDOW IS SO WIDE. Load time is not fixed: a clean run reaches
+# DONE LOADING at about 71s, but if the code-write lock leaks and the five-second
+# takeover fires, the same run takes 94s. hw-gameplay.txt tapped from t=62 to
+# t=104, which lands entirely inside the load on the slow path -- the presses
+# arrive before there is a menu and the run then sits at the title screen with no
+# input for the rest of the script. Tapping across t=60..210 covers both.
+#
+# t=0 is the game's first input poll, roughly 23s of wall clock.
+#
+# <at seconds, from the game's first input poll> <button> <hold seconds>
+
+60   a  0.18
+63   a  0.18
+66   a  0.18
+69   a  0.18
+72   a  0.18
+75   a  0.18
+78   a  0.18
+81   a  0.18
+84   a  0.18
+87   a  0.18
+90   a  0.18
+93   a  0.18
+96   a  0.18
+99   a  0.18
+102   a  0.18
+105   a  0.18
+108   a  0.18
+111   a  0.18
+114   a  0.18
+117   a  0.18
+120   a  0.18
+123   a  0.18
+126   a  0.18
+129   a  0.18
+132   a  0.18
+135   a  0.18
+138   a  0.18
+141   a  0.18
+144   a  0.18
+147   a  0.18
+150   a  0.18
+153   a  0.18
+156   a  0.18
+159   a  0.18
+162   a  0.18
+165   a  0.18
+168   a  0.18
+171   a  0.18
+174   a  0.18
+177   a  0.18
+180   a  0.18
+183   a  0.18
+186   a  0.18
+189   a  0.18
+192   a  0.18
+195   a  0.18
+198   a  0.18
+201   a  0.18
+204   a  0.18
+207   a  0.18
+210   a  0.18
+
+# Then walk and jump for three minutes, so whenever the level does start there is
+# input driving it rather than an idle first frame.
+215  dpright 2.0
+216  a       0.12
+218  a       0.12
+220  dpright 2.0
+221  a       0.12
+223  a       0.12
+225  dpright 2.0
+226  a       0.12
+228  a       0.12
+230  dpright 2.0
+231  a       0.12
+233  a       0.12
+235  dpright 2.0
+236  a       0.12
+238  a       0.12
+240  dpright 2.0
+241  a       0.12
+243  a       0.12
+245  dpright 2.0
+246  a       0.12
+248  a       0.12
+250  dpright 2.0
+251  a       0.12
+253  a       0.12
+255  dpright 2.0
+256  a       0.12
+258  a       0.12
+260  dpright 2.0
+261  a       0.12
+263  a       0.12
+265  dpright 2.0
+266  a       0.12
+268  a       0.12
+270  dpright 2.0
+271  a       0.12
+273  a       0.12
+275  dpright 2.0
+276  a       0.12
+278  a       0.12
+280  dpright 2.0
+281  a       0.12
+283  a       0.12
+285  dpright 2.0
+286  a       0.12
+288  a       0.12
+290  dpright 2.0
+291  a       0.12
+293  a       0.12
+295  dpright 2.0
+296  a       0.12
+298  a       0.12
+300  dpright 2.0
+301  a       0.12
+303  a       0.12
+305  dpright 2.0
+306  a       0.12
+308  a       0.12
+310  dpright 2.0
+311  a       0.12
+313  a       0.12
+315  dpright 2.0
+316  a       0.12
+318  a       0.12
+320  dpright 2.0
+321  a       0.12
+323  a       0.12
+325  dpright 2.0
+326  a       0.12
+328  a       0.12
+330  dpright 2.0
+331  a       0.12
+333  a       0.12
+335  dpright 2.0
+336  a       0.12
+338  a       0.12
+340  dpright 2.0
+341  a       0.12
+343  a       0.12
+345  dpright 2.0
+346  a       0.12
+348  a       0.12
+350  dpright 2.0
+351  a       0.12
+353  a       0.12
+355  dpright 2.0
+356  a       0.12
+358  a       0.12
+360  dpright 2.0
+361  a       0.12
+363  a       0.12
+365  dpright 2.0
+366  a       0.12
+368  a       0.12
+370  dpright 2.0
+371  a       0.12
+373  a       0.12
+375  dpright 2.0
+376  a       0.12
+378  a       0.12
+380  dpright 2.0
+381  a       0.12
+383  a       0.12
+385  dpright 2.0
+386  a       0.12
+388  a       0.12
+390  dpright 2.0
+391  a       0.12
+393  a       0.12

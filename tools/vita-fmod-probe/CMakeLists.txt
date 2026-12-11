@@ -1,0 +1,93 @@
+cmake_minimum_required(VERSION 3.20)
+set(CMAKE_TOOLCHAIN_FILE "/usr/local/vitasdk/share/vita.toolchain.cmake" CACHE PATH "Vita toolchain")
+project(fmod_native_probe C ASM)
+option(VNZ_PROBE_SYSCALL "Use the isolated resident syscall provider" OFF)
+option(VNZ_PROBE_SHORT_CALLS "Use the experimental bounded-call client" OFF)
+option(VNZ_PROBE_WORKER_CALLS "Use the resident asynchronous kernel worker" OFF)
+option(VNZ_VIRTUAL_GRAPHICS "Render the validated GXM workload during FMOD playback" OFF)
+option(VNZ_VIRTUAL_FILE "Use the reusable per-file decoder owner in the portable cursor test" OFF)
+option(VNZ_BANK_REGISTRY "Build the independent multi-bank file callback probe" OFF)
+if(VNZ_PROBE_WORKER_CALLS AND (VNZ_PROBE_SHORT_CALLS OR VNZ_PROBE_SYSCALL))
+    message(FATAL_ERROR "The worker uses its own versioned provider and shim")
+endif()
+if(VNZ_PROBE_SHORT_CALLS AND NOT VNZ_PROBE_SYSCALL)
+    message(FATAL_ERROR "The bounded-call client requires its dynamic syscall shim")
+endif()
+include("/usr/local/vitasdk/share/vita.cmake")
+if(FMOD_LOGGING)
+file(GLOB STUBS "stubs-logging/*.S")
+else()
+file(GLOB STUBS "stubs/*.S")
+endif()
+add_executable(fmod_native_probe main.c ${STUBS})
+target_include_directories(fmod_native_probe PRIVATE "../../src/fmodvita/include")
+target_compile_definitions(fmod_native_probe PRIVATE GEN_WEAK_EXPORTS=1)
+target_compile_options(fmod_native_probe PRIVATE -Wall -Wextra -O2)
+target_link_libraries(fmod_native_probe SceSysmodule_stub ScePower_stub SceIofilemgr_stub SceLibKernel_stub)
+vita_create_self(probe.self fmod_native_probe UNSAFE)
+
+if(NOT FMOD_LOGGING)
+    add_executable(fmod_codec_probe codec_main.c register_codec.S ${STUBS})
+    target_include_directories(fmod_codec_probe PRIVATE "../../src/fmodvita/include")
+    target_compile_definitions(fmod_codec_probe PRIVATE GEN_WEAK_EXPORTS=1)
+    target_compile_options(fmod_codec_probe PRIVATE -Wall -Wextra -Werror -O2)
+    target_link_libraries(fmod_codec_probe SceSysmodule_stub ScePower_stub
+        SceIofilemgr_stub SceLibKernel_stub)
+    vita_create_self(codec.self fmod_codec_probe UNSAFE)
+
+    add_subdirectory("../../src/venezia-vorbis" "packet-decoder")
+    add_executable(fmod_virtual_probe virtual_main.c virtual_mep.c native_setups.c
+        "../venezia-vorbis/studio_virtual_probe.c"
+        "../venezia-vorbis/bounded_fixture.c" ${STUBS})
+    if(VNZ_PROBE_WORKER_CALLS)
+        target_sources(fmod_virtual_probe PRIVATE
+            "../vita-venezia-probe/worker_client.c" "../../src/venezia-vorbis/vita/client.c")
+        target_include_directories(fmod_virtual_probe PRIVATE "../../src/venezia-vorbis/vita")
+    elseif(VNZ_PROBE_SHORT_CALLS)
+        target_sources(fmod_virtual_probe PRIVATE "../vita-venezia-probe/short_client.c")
+        target_link_libraries(fmod_virtual_probe SceDisplay_stub SceAppMgr_stub)
+    else()
+        target_sources(fmod_virtual_probe PRIVATE "../vita-venezia-probe/mailbox_client.c")
+    endif()
+    target_include_directories(fmod_virtual_probe PRIVATE "../../src/fmodvita/include")
+    target_compile_definitions(fmod_virtual_probe PRIVATE GEN_WEAK_EXPORTS=1 VV_NATIVE_FMOD=1)
+    if(VNZ_VIRTUAL_FILE)
+        target_compile_definitions(fmod_virtual_probe PRIVATE VV_PORTABLE_FILE=1)
+    endif()
+    if(VNZ_PROBE_SYSCALL)
+        target_compile_definitions(fmod_virtual_probe PRIVATE VV_PROBE_SYSCALL=1)
+        target_sources(fmod_virtual_probe PRIVATE "../vita-venezia-probe/session_loader.c")
+    endif()
+    target_compile_options(fmod_virtual_probe PRIVATE -Wall -Wextra -Werror -O2)
+    target_link_libraries(fmod_virtual_probe vnz_vorbis_fsb vnz_vorbis taihen_stub SceSysmodule_stub ScePower_stub
+        SceIofilemgr_stub SceLibKernel_stub)
+    if(VNZ_VIRTUAL_GRAPHICS)
+        target_sources(fmod_virtual_probe PRIVATE "../vita-venezia-probe/worker_graphics.c"
+            "../../src/common/velf_pad.c")
+        target_compile_definitions(fmod_virtual_probe PRIVATE VV_VIRTUAL_GRAPHICS=1)
+        # The combined FMOD/GXM imports need space for SCE metadata.
+        target_link_options(fmod_virtual_probe PRIVATE -Wl,-z,max-page-size=0x10000)
+        target_link_libraries(fmod_virtual_probe vita2d SceGxm_stub SceDisplay_stub
+            SceAppMgr_stub SceCommonDialog_stub m)
+    endif()
+    vita_create_self(virtual.self fmod_virtual_probe UNSAFE)
+    if(VNZ_BANK_REGISTRY)
+        if(NOT VNZ_PROBE_WORKER_CALLS)
+            message(FATAL_ERROR "The bank registry probe requires the validated worker client")
+        endif()
+        add_executable(fmod_bank_probe "../venezia-vorbis/bank_registry_probe.c"
+            "../venezia-vorbis/bank_files.c" "../venezia-vorbis/studio_virtual_probe.c"
+            "../venezia-vorbis/bounded_fixture.c" "../vita-venezia-probe/worker_client.c"
+            "../../src/venezia-vorbis/vita/client.c" "../../src/venezia-vorbis/vita/setups.c"
+            "../../src/common/velf_pad.c" ${STUBS})
+        target_include_directories(fmod_bank_probe PRIVATE "../../src/fmodvita/include"
+            "../../src/venezia-vorbis/vita")
+        target_compile_definitions(fmod_bank_probe PRIVATE GEN_WEAK_EXPORTS=1
+            VV_NATIVE_FMOD=1 VV_BANK_REGISTRY=1)
+        target_compile_options(fmod_bank_probe PRIVATE -Wall -Wextra -Werror -O2)
+        target_link_options(fmod_bank_probe PRIVATE -Wl,-z,max-page-size=0x10000)
+        target_link_libraries(fmod_bank_probe vnz_vorbis_fsb vnz_vorbis taihen_stub
+            SceSysmodule_stub ScePower_stub SceIofilemgr_stub SceLibKernel_stub)
+        vita_create_self(banks.self fmod_bank_probe UNSAFE)
+    endif()
+endif()

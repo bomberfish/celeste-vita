@@ -1,0 +1,55 @@
+mini-arm: soft-debugger guard-page events cannot occur on Vita
+
+mono_arch_is_single_step_event and mono_arch_is_breakpoint_event identify
+debugger events by faulting on a guard page and comparing siginfo's si_addr.
+newlib has no si_addr, and the Vita kernel does not deliver those faults to user
+code at all, so neither event is reportable. Both return FALSE, which is what
+the surrounding code already treats as "not a debugger event".
+
+diff --git a/mono/mini/mini-arm.c b/mono/mini/mini-arm.c
+index 678b4a2f..da91c831 100644
+--- a/mono/mini/mini-arm.c
++++ b/mono/mini/mini-arm.c
+@@ -7318,6 +7330,14 @@ mono_arch_stop_single_stepping (void)
+ gboolean
+ mono_arch_is_single_step_event (void *info, void *sigctx)
+ {
++#ifdef HOST_VITA
++	/* The soft debugger detects single-step and breakpoint events by faulting on
++	 * guard pages and reading the address out of siginfo. newlib's siginfo_t has
++	 * no si_addr, and more fundamentally the Vita kernel does not deliver these
++	 * faults to user code, so no such event can ever be reported. */
++	(void) info; (void) sigctx;
++	return FALSE;
++#else
+ 	siginfo_t *sinfo = (siginfo_t*)info;
+ 
+ 	if (!ss_trigger_page)
+@@ -7328,6 +7348,7 @@ mono_arch_is_single_step_event (void *info, void *sigctx)
+ 		return TRUE;
+ 	else
+ 		return FALSE;
++#endif
+ }
+ 
+ /*
+@@ -7338,6 +7359,11 @@ mono_arch_is_single_step_event (void *info, void *sigctx)
+ gboolean
+ mono_arch_is_breakpoint_event (void *info, void *sigctx)
+ {
++#ifdef HOST_VITA
++	/* See mono_arch_is_single_step_event. */
++	(void) info; (void) sigctx;
++	return FALSE;
++#else
+ 	siginfo_t *sinfo = (siginfo_t*)info;
+ 
+ 	if (!ss_trigger_page)
+@@ -7352,6 +7378,7 @@ mono_arch_is_breakpoint_event (void *info, void *sigctx)
+ 	} else {
+ 		return FALSE;
+ 	}
++#endif
+ }
+ 
+ /*

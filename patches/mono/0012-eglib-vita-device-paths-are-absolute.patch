@@ -1,0 +1,39 @@
+diff --git a/mono/eglib/gmisc-unix.c b/mono/eglib/gmisc-unix.c
+index 2a3afc00..2c3315aa 100644
+--- a/mono/eglib/gmisc-unix.c
++++ b/mono/eglib/gmisc-unix.c
+@@ -27,6 +27,7 @@
+  */
+ 
+ #include <config.h>
++#include <ctype.h>
+ #include <stdlib.h>
+ #include <glib.h>
+ #include <pthread.h>
+@@ -115,6 +116,26 @@ g_path_is_absolute (const char *filename)
+ {
+ 	g_return_val_if_fail (filename != NULL, FALSE);
+ 
++#ifdef __vita__
++	/* On the Vita a path is rooted at a device, not at '/': "ux0:data/Celeste",
++	 * "app0:/mono/4.5". Judged only by the leading character, every one of those
++	 * looks relative, so Mono prepends a base directory to paths that are
++	 * already absolute -- producing "app0:/app0:/app0:/ux0:data/Celeste/
++	 * Celeste.exe" and then failing to find anything beside it, which is how a
++	 * perfectly present FNA.dll comes back as "Invalid argument".
++	 *
++	 * A device prefix is one or more alphanumerics followed by ':'. Check that
++	 * before the '/' test rather than instead of it, since Mono also builds
++	 * genuinely '/'-rooted paths internally. */
++	{
++		const char *p = filename;
++		while (*p && (isalnum ((unsigned char) *p)))
++			p++;
++		if (p != filename && *p == ':')
++			return TRUE;
++	}
++#endif
++
+ 	return (*filename == '/');
+ }
+ 

@@ -1,0 +1,5 @@
+# Skip the final room's opening dialogue, then leave the player at the start.
+# Use AUTOPERF_SKIP=12 so the measured windows follow the menu interaction.
+8 start 1.0
+12 dpdown 0.12
+14 b 0.30
